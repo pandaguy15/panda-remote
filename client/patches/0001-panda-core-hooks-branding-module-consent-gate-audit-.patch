@@ -38,7 +38,7 @@ index f6e48a1..d1ca0c1 100644
  pub mod ipc;
  #[cfg(not(any(
 diff --git a/src/server/connection.rs b/src/server/connection.rs
-index d095d01..0c9a5c9 100644
+index d095d01..938c020 100644
 --- a/src/server/connection.rs
 +++ b/src/server/connection.rs
 @@ -401,6 +401,8 @@ pub struct Connection<'a> {
@@ -78,15 +78,20 @@ index d095d01..0c9a5c9 100644
          allow_err!(self.tx_post_seq.send((url, v)));
      }
  
-@@ -2994,6 +3003,36 @@ impl Connection<'_> {
+@@ -2994,6 +3003,41 @@ impl Connection<'_> {
          }
      }
  
 +    /// Panda Remote consent gate: password must be valid, THEN the person at the
 +    /// machine must click Accept (ipc::Data::Authorize, checked against
 +    /// `panda_password_ok`). Returns the keep-alive flag like the login branch.
-+    async fn panda_password_then_click(&mut self, lr: LoginRequest) -> bool {
-+        if lr.password.is_empty() {
++    async fn panda_password_then_click(
++        &mut self,
++        my_id: String,
++        my_name: String,
++        password_empty: bool,
++    ) -> bool {
++        if password_empty {
 +            self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
 +                .await;
 +            return true;
@@ -104,8 +109,8 @@ index d095d01..0c9a5c9 100644
 +        }
 +        self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
 +        self.panda_password_ok = true;
-+        log::info!("Panda: password verified for {}, waiting for Accept", lr.my_id);
-+        self.try_start_cm(lr.my_id, lr.my_name, false);
++        log::info!("Panda: password verified for {}, waiting for Accept", my_id);
++        self.try_start_cm(my_id, my_name, false);
 +        // Technician sees "Please wait for the remote side to accept your session request..."
 +        self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
 +            .await;
@@ -115,14 +120,16 @@ index d095d01..0c9a5c9 100644
      async fn handle_login_request_without_validation(&mut self, lr: &LoginRequest) {
          self.lr = lr.clone();
          self.peer_argb = crate::str2color(&format!("{}{}", &lr.my_id, &lr.my_platform), 0xff);
-@@ -3185,6 +3224,11 @@ impl Connection<'_> {
+@@ -3185,6 +3229,13 @@ impl Connection<'_> {
                  crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                      && is_logon();
  
 +            // Panda Remote: require a valid password FIRST, then an Accept click.
 +            // Wrong/empty passwords never reach the person at the machine.
 +            if crate::panda::require_password_and_click() {
-+                return self.panda_password_then_click(lr).await;
++                return self
++                    .panda_password_then_click(lr.my_id.clone(), lr.my_name.clone(), lr.password.is_empty())
++                    .await;
 +            }
              if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                  || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
