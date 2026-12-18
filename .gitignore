@@ -1,0 +1,27 @@
+# Build trees / outputs
+/build/
+/dist/
+client/work/
+*.exe
+*.msi
+*.dmg
+*.deb
+*.rpm
+*.AppImage
+*.tar.gz
+
+# Secrets — never commit
+.env
+*.pfx
+*.p12
+id_ed25519*
+server/data/
+portal/downloads/*
+!portal/downloads/.gitkeep
+
+# Editor / OS
+.DS_Store
+*.swp
+.vscode/
+.idea/
+__pycache__/
