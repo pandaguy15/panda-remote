@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   technician_ip   TEXT,
   conn_type       TEXT,
   primary_auth    INTEGER,                -- RustDesk ConnAuditPrimaryAuth code
-  session_id      TEXT
+  session_id      TEXT,
+  technician_login TEXT                   -- rustdesk-api account (unattended: from server authorization)
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_device ON sessions(device_id, conn_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_opened ON sessions(opened_at);
@@ -98,6 +99,9 @@ def init():
     os.makedirs(DATA_DIR, exist_ok=True)
     with db() as con:
         con.executescript(SCHEMA)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
+        if "technician_login" not in cols:  # databases created before Phase 7
+            con.execute("ALTER TABLE sessions ADD COLUMN technician_login TEXT")
 
 
 def append_chain(record):
@@ -147,11 +151,21 @@ def record_conn(ev, device_ip):
             tech_id = s(peer[0], 64) if len(peer) > 0 else None
             tech_name = s(peer[1], 128) if len(peer) > 1 else None
             ctype = ev.get("type")
+            login = None
+            if tech_id:  # unattended: the server authorization names the technician's account
+                try:
+                    r = con.execute("SELECT tech_user FROM intents WHERE device_id=? AND tech_rd_id=? AND "
+                                    "used_at >= ? ORDER BY used_at DESC LIMIT 1",
+                                    (dev, tech_id, dt.datetime.now().timestamp() - 600)).fetchone()
+                    login = r[0] if r else None
+                except sqlite3.OperationalError:
+                    pass
             con.execute(
                 "UPDATE sessions SET authorized_at=COALESCE(authorized_at, ?), technician_id=?, technician_name=?,"
-                " conn_type=?, primary_auth=?, session_id=COALESCE(?, session_id) WHERE id=?",
+                " conn_type=?, primary_auth=?, session_id=COALESCE(?, session_id),"
+                " technician_login=COALESCE(?, technician_login) WHERE id=?",
                 (now(), tech_id, tech_name, CONN_TYPES.get(ctype, s(ctype)), ev.get("primary_auth"),
-                 s(ev.get("session_id"), 64), sid))
+                 s(ev.get("session_id"), 64), login, sid))
             return sid
         if action == "close":
             start = dt.datetime.fromisoformat(authorized or opened)
