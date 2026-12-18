@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly Panda SOS backup
+Description=Nightly Panda Remote backup
 
 [Timer]
 OnCalendar=*-*-* 02:45:00

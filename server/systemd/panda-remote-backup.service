@@ -1,5 +1,5 @@
 [Unit]
-Description=Panda SOS nightly backup (keys, audit DB, config)
+Description=Panda Remote nightly backup (keys, audit DB, config)
 
 [Service]
 Type=oneshot

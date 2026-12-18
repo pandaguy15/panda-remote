@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Panda SOS server healthcheck. Exit 0 = healthy, 1 = at least one check failed.
+# Panda Remote server healthcheck. Exit 0 = healthy, 1 = at least one check failed.
 #
 #   ./healthcheck.sh            human-readable
 #   ./healthcheck.sh --quiet    only print failures (used by the systemd timer)
@@ -20,7 +20,7 @@ ok()   { [[ $QUIET -eq 1 ]] || printf '  \033[32mOK\033[0m    %s\n' "$*"; }
 bad()  { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; FAIL=1; }
 note() { [[ $QUIET -eq 1 ]] || printf '  \033[33mWARN\033[0m  %s\n' "$*"; }
 
-[[ $QUIET -eq 1 ]] || echo "Panda SOS healthcheck — $DOMAIN — $(date -Is)"
+[[ $QUIET -eq 1 ]] || echo "Panda Remote healthcheck — $DOMAIN — $(date -Is)"
 
 # 1. containers
 for svc in hbbs hbbr api caddy; do

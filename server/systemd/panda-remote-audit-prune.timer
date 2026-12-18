@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily Panda SOS audit retention
+Description=Daily Panda Remote audit retention
 
 [Timer]
 OnCalendar=*-*-* 03:30:00

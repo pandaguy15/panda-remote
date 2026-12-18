@@ -1,5 +1,5 @@
 [Unit]
-Description=Panda SOS audit retention (archive + prune old session records)
+Description=Panda Remote audit retention (archive + prune old session records)
 
 [Service]
 Type=oneshot

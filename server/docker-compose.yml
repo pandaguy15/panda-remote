@@ -1,4 +1,4 @@
-# Panda SOS server stack — remote.pandatechs.com
+# Panda Remote server stack — remote.pandatechs.com
 #
 #   hbbs   RustDesk ID/rendezvous server   21115/tcp 21116/tcp+udp 21118/tcp
 #   hbbr   RustDesk relay server            21117/tcp 21119/tcp
@@ -7,7 +7,7 @@
 #
 # All configuration comes from .env (copy .env.example). Persistent state lives
 # under ./data (keys, audit database, TLS certificates) — back it up.
-name: panda-sos
+name: panda-remote
 
 x-logging: &logging
   driver: local
@@ -68,7 +68,7 @@ services:
     environment:
       - TZ=${TZ:-America/Chicago}
       - RUSTDESK_API_LANG=en
-      - RUSTDESK_API_ADMIN_TITLE=Panda SOS Admin
+      - RUSTDESK_API_ADMIN_TITLE=Panda Remote Admin
       - RUSTDESK_API_APP_REGISTER=false          # technicians are created by an admin only
       - RUSTDESK_API_APP_WEB_CLIENT=0            # no browser-based remote control
       - RUSTDESK_API_APP_SHOW_SWAGGER=0
