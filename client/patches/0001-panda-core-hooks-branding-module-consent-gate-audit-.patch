@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Panda Remote Build <build@panda-remote.invalid>
+Date: Fri, 18 Dec 2026 16:40:47 -0500
+Subject: [PATCH] panda: core hooks (branding module, consent gate, audit
+ decoration)
+
+- lib.rs: register src/panda.rs (overlay)
+- common.rs: load_custom_client() applies Panda config first, ignores custom.txt
+- connection.rs: password-then-Accept consent gate; Accept ignored before
+  password verification; Panda fields added to every conn audit event
+
+diff --git a/src/common.rs b/src/common.rs
+index b017dd1..ebee17c 100644
+--- a/src/common.rs
++++ b/src/common.rs
+@@ -2516,6 +2516,10 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
+ }
+ 
+ pub fn load_custom_client() {
++    // Panda Remote: baked-in branding/server/policy; never read an upstream custom.txt.
++    if crate::panda::apply() {
++        return;
++    }
+     #[cfg(debug_assertions)]
+     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
+         read_custom_client(data.trim());
+diff --git a/src/lib.rs b/src/lib.rs
+index f6e48a1..d1ca0c1 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -21,6 +21,8 @@ mod rendezvous_mediator;
+ pub use self::rendezvous_mediator::*;
+ /// cbindgen:ignore
+ pub mod common;
++// Panda Remote: branding/policy module (client/overlay/src/panda.rs)
++pub mod panda;
+ #[cfg(not(any(target_os = "ios")))]
+ pub mod ipc;
+ #[cfg(not(any(
+diff --git a/src/server/connection.rs b/src/server/connection.rs
+index d095d01..0c9a5c9 100644
+--- a/src/server/connection.rs
++++ b/src/server/connection.rs
+@@ -401,6 +401,8 @@ pub struct Connection<'a> {
+     unauthorized_id: Option<UnauthorizedID>,
+     require_2fa: Option<totp_rs::TOTP>,
+     awaiting_2fa: bool,
++    // Panda Remote: password verified, now waiting for the Accept click.
++    panda_password_ok: bool,
+     trusted_device: Option<crate::trusted_devices::host::Attempt>,
+     keyboard: bool,
+     clipboard: bool,
+@@ -626,6 +628,7 @@ impl Connection<'_> {
+             },
+             require_2fa: crate::auth_2fa::get_2fa(None),
+             awaiting_2fa: false,
++            panda_password_ok: false,
+             trusted_device: None,
+             // Defer display enumeration until login succeeds. Monitor login replaces this
+             // with the primary index returned with the refreshed display snapshot.
+@@ -811,6 +814,11 @@ impl Connection<'_> {
+                 Some(data) = rx_from_cm.recv() => {
+                     match data {
+                         ipc::Data::Authorize => {
++                            // Panda Remote: a click only counts after the password passed.
++                            if !crate::panda::allow_click_authorize(conn.panda_password_ok) {
++                                log::warn!("Panda: ignoring Accept before password verification");
++                                continue;
++                            }
+                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
+                             conn.trusted_device = None;
+                             conn.require_2fa.take();
+@@ -1663,6 +1671,7 @@ impl Connection<'_> {
+         v["session_id"] = json!(self.lr.session_id);
+         // Unique per record; the api server dedups retried posts by it.
+         v["nonce"] = json!(uuid::Uuid::new_v4().to_string());
++        crate::panda::decorate_audit(&mut v); // Panda Remote: mode/site in audit
+         allow_err!(self.tx_post_seq.send((url, v)));
+     }
+ 
+@@ -2994,6 +3003,36 @@ impl Connection<'_> {
+         }
+     }
+ 
++    /// Panda Remote consent gate: password must be valid, THEN the person at the
++    /// machine must click Accept (ipc::Data::Authorize, checked against
++    /// `panda_password_ok`). Returns the keep-alive flag like the login branch.
++    async fn panda_password_then_click(&mut self, lr: LoginRequest) -> bool {
++        if lr.password.is_empty() {
++            self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
++                .await;
++            return true;
++        }
++        let (failure, res) = self.check_failure(0).await;
++        if !res {
++            return true;
++        }
++        if !self.validate_password(false) {
++            self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
++            self.check_update_temporary_password(false);
++            self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
++                .await;
++            return true;
++        }
++        self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
++        self.panda_password_ok = true;
++        log::info!("Panda: password verified for {}, waiting for Accept", lr.my_id);
++        self.try_start_cm(lr.my_id, lr.my_name, false);
++        // Technician sees "Please wait for the remote side to accept your session request..."
++        self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
++            .await;
++        true
++    }
++
+     async fn handle_login_request_without_validation(&mut self, lr: &LoginRequest) {
+         self.lr = lr.clone();
+         self.peer_argb = crate::str2color(&format!("{}{}", &lr.my_id, &lr.my_platform), 0xff);
+@@ -3185,6 +3224,11 @@ impl Connection<'_> {
+                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
+                     && is_logon();
+ 
++            // Panda Remote: require a valid password FIRST, then an Accept click.
++            // Wrong/empty passwords never reach the person at the machine.
++            if crate::panda::require_password_and_click() {
++                return self.panda_password_then_click(lr).await;
++            }
+             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
+                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
+             {

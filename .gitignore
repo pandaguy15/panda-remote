@@ -25,3 +25,4 @@ portal/downloads/*
 .vscode/
 .idea/
 __pycache__/
+client/panda.env
