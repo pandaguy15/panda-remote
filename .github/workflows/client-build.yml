@@ -1,0 +1,358 @@
+# Panda Remote — build, (optionally) sign, and publish the clients.
+#
+# Flow: pinned upstream RustDesk (client/UPSTREAM) + client/patches + overlay
+#       -> bridge codegen -> Windows / Linux (/ macOS, experimental) builds
+#       -> SHA256SUMS + manifest.json -> rsync to remote.pandatechs.com/downloads
+#       -> GitHub Release (tag builds; AGPL corresponding source = this repo at the tag)
+#
+# Required secret : PANDA_RS_PUB_KEY            server id_ed25519.pub contents
+# Optional vars   : PANDA_RENDEZVOUS_SERVER     default remote.pandatechs.com
+#                   PANDA_API_SERVER            default https://remote.pandatechs.com
+# Signing (off until set): WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD
+# Publishing      : DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS, DEPLOY_HOST (vars or secrets)
+# See docs/ci-and-signing.md.
+name: Panda Remote client build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to remote.pandatechs.com/downloads"
+        type: boolean
+        default: false
+      build_service:
+        description: "Also build Panda Remote Service (unattended MSI, Phase 7)"
+        type: boolean
+        default: true
+      build_macos:
+        description: "Build macOS (experimental, unsigned)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Mirrors upstream RustDesk 1.5.5 .github/workflows/flutter-build.yml — bump together
+  # with client/UPSTREAM (see docs/upstream-updates.md).
+  RUST_VERSION: "1.75"
+  MAC_RUST_VERSION: "1.81"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  BRIDGE_FLUTTER_VERSION: "3.22.3"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  WORK: ${{ github.workspace }}/client/work/rustdesk
+  PANDA_RENDEZVOUS_SERVER: ${{ vars.PANDA_RENDEZVOUS_SERVER || 'remote.pandatechs.com' }}
+  PANDA_API_SERVER: ${{ vars.PANDA_API_SERVER || 'https://remote.pandatechs.com' }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - id: v
+        name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v="0.0.0-dev.${GITHUB_SHA::7}"; fi
+          echo "version=$v" >>"$GITHUB_OUTPUT"; echo "Panda Remote $v"
+      - name: Check build secrets
+        env:
+          PANDA_RS_PUB_KEY: ${{ secrets.PANDA_RS_PUB_KEY }}
+          PANDA_EDITION: support
+        run: client/scripts/check-build-env.sh
+
+  bridge:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake curl gcc git g++ libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget python3-pil
+      - name: Patched source tree
+        run: client/scripts/apply.sh "$WORK"
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "${{ env.RUST_VERSION }}", components: rustfmt }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: "${{ env.BRIDGE_FLUTTER_VERSION }}" }
+      - name: Install codegen
+        run: |
+          cargo install cargo-expand --version $CARGO_EXPAND_VERSION --locked
+          cargo install flutter_rust_bridge_codegen --version $FLUTTER_RUST_BRIDGE_VERSION --features uuid --locked
+      - name: Generate bridge
+        run: FLUTTER_BRIDGE="$(command -v flutter)" client/scripts/build-steps.sh bridge "$WORK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge
+          path: |
+            client/work/rustdesk/src/bridge_generated.rs
+            client/work/rustdesk/src/bridge_generated.io.rs
+            client/work/rustdesk/flutter/lib/generated_bridge.dart
+            client/work/rustdesk/flutter/lib/generated_bridge.freezed.dart
+            client/work/rustdesk/flutter/macos/Runner/bridge_generated.h
+            client/work/rustdesk/flutter/ios/Runner/bridge_generated.h
+
+  windows:
+    needs: [prepare, bridge]
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [support, technician, service]
+    env:
+      PANDA_EDITION: ${{ matrix.edition }}
+      PANDA_RS_PUB_KEY: ${{ secrets.PANDA_RS_PUB_KEY }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Skip service edition?
+        id: gate
+        shell: bash
+        run: |
+          run=true
+          if [[ "${{ matrix.edition }}" == "service" && "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.build_service }}" != "true" ]]; then run=false; fi
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+        with: { persist-credentials: false }
+      - name: Patched source tree
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        run: |
+          pip3 install pillow
+          client/scripts/apply.sh "$WORK"
+      - uses: actions/download-artifact@v4
+        if: steps.gate.outputs.run == 'true'
+        with: { name: bridge, path: client/work/rustdesk }
+      - uses: KyleMayes/install-llvm-action@v2
+        if: steps.gate.outputs.run == 'true'
+        with: { version: "${{ env.LLVM_VERSION }}" }
+      - uses: subosito/flutter-action@v2
+        if: steps.gate.outputs.run == 'true'
+        with: { channel: stable, flutter-version: "${{ env.FLUTTER_VERSION }}", architecture: x64 }
+      - name: RustDesk Flutter engine + SDK patch (as upstream)
+        if: steps.gate.outputs.run == 'true'
+        shell: pwsh
+        working-directory: client/work/rustdesk
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'engine SHA-256 mismatch (upstream re-published it: update the hash from upstream flutter-build.yml)' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          $flutterRoot = Split-Path (Split-Path (Get-Command flutter).Source)
+          Move-Item -Force windows-x64-release/* "$flutterRoot/bin/cache/artifacts/engine/windows-x64-release/"
+          Copy-Item .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $flutterRoot
+          Push-Location $flutterRoot; git apply flutter_3.24.4_dropdown_menu_enableFilter.diff; Pop-Location
+      - name: flutter pub get
+        if: steps.gate.outputs.run == 'true'
+        working-directory: client/work/rustdesk/flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.gate.outputs.run == 'true'
+        with: { toolchain: "${{ env.RUST_VERSION }}", targets: x86_64-pc-windows-msvc, components: rustfmt }
+      - uses: lukka/run-vcpkg@v11
+        if: steps.gate.outputs.run == 'true'
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+      - name: vcpkg dependencies
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        working-directory: client/work/rustdesk
+        env: { VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static }
+        run: $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Build (cargo + flutter)
+        if: steps.gate.outputs.run == 'true'
+        shell: pwsh
+        working-directory: client/work/rustdesk
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          Move-Item ./flutter/build/windows/x64/runner/Release ./dist
+          Get-ChildItem ./dist | Format-Table Name, Length
+
+      - name: Import signing certificate
+        id: cert
+        if: steps.gate.outputs.run == 'true'
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:PFX_B64)) { "enabled=false" >> $env:GITHUB_OUTPUT; Write-Host "::warning::No code-signing certificate configured — building UNSIGNED (expect SmartScreen/AV warnings)."; exit 0 }
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx", [Convert]::FromBase64String($env:PFX_B64))
+          "enabled=true" >> $env:GITHUB_OUTPUT
+      - name: Sign app binaries
+        if: steps.gate.outputs.run == 'true' && steps.cert.outputs.enabled == 'true'
+        shell: pwsh
+        working-directory: client/work/rustdesk
+        env: { PFX_PASS: "${{ secrets.WINDOWS_CERT_PASSWORD }}" }
+        run: ${{ github.workspace }}\client\scripts\sign-windows.ps1 -Path .\dist -Pfx "$env:RUNNER_TEMP\cert.pfx" -Password $env:PFX_PASS
+
+      - name: Package portable exe (support / technician)
+        if: steps.gate.outputs.run == 'true' && matrix.edition != 'service'
+        shell: bash
+        working-directory: client/work/rustdesk
+        run: |
+          case "$PANDA_EDITION" in support) N=PandaRemoteSupport;; technician) N=PandaRemoteTechnician;; esac
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../dist -o . -e ../../dist/PandaRemote.exe
+          popd
+          mkdir -p ../../../out
+          cp target/release/rustdesk-portable-packer.exe "../../../out/$N-$VERSION-windows-x64.exe"
+          cp target/release/rustdesk-portable-packer.exe "../../../out/$N.exe"
+      - name: Package MSI (service, Phase 7)
+        if: steps.gate.outputs.run == 'true' && matrix.edition == 'service'
+        shell: pwsh
+        working-directory: client/work/rustdesk
+        run: ${{ github.workspace }}\client\installer\build-msi.ps1 -Dist .\dist -Version $env:VERSION -Out ${{ github.workspace }}\out
+      - name: Sign packaged artifacts
+        if: steps.gate.outputs.run == 'true' && steps.cert.outputs.enabled == 'true'
+        shell: pwsh
+        env: { PFX_PASS: "${{ secrets.WINDOWS_CERT_PASSWORD }}" }
+        run: client\scripts\sign-windows.ps1 -Path .\out -Pfx "$env:RUNNER_TEMP\cert.pfx" -Password $env:PFX_PASS
+      - name: Remove certificate
+        if: always() && steps.cert.outputs.enabled == 'true'
+        shell: pwsh
+        run: Remove-Item -Force "$env:RUNNER_TEMP\cert.pfx" -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          name: windows-${{ matrix.edition }}
+          path: out/*
+          if-no-files-found: error
+
+  linux:
+    needs: [prepare, bridge]
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [support, technician]
+    env:
+      PANDA_EDITION: ${{ matrix.edition }}
+      PANDA_RS_PUB_KEY: ${{ secrets.PANDA_RS_PUB_KEY }}
+      PANDA_VERSION: ${{ needs.prepare.outputs.version }}
+      CARGO_FEATURES: flutter,unix-file-copy-paste
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y build-essential clang cmake curl gcc git g++ libayatana-appindicator3-dev \
+            libasound2-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-3-dev \
+            libpulse-dev libva-dev libvdpau-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxdo-dev libxfixes-dev libpam0g-dev llvm-dev nasm ninja-build pkg-config python3-pil
+      - name: Patched source tree
+        run: client/scripts/apply.sh "$WORK"
+      - uses: actions/download-artifact@v4
+        with: { name: bridge, path: client/work/rustdesk }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "${{ env.RUST_VERSION }}", components: rustfmt }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: "${{ env.FLUTTER_VERSION }}" }
+      - uses: lukka/run-vcpkg@v11
+        with: { vcpkgDirectory: /opt/vcpkg-panda, vcpkgGitCommitId: "${{ env.VCPKG_COMMIT_ID }}" }
+      - name: vcpkg dependencies
+        working-directory: client/work/rustdesk
+        run: $VCPKG_ROOT/vcpkg install --triplet x64-linux --x-install-root="$VCPKG_ROOT/installed"
+      - name: Build (bridge already generated)
+        run: |
+          # build-steps.sh linux regenerates the bridge only when it is missing
+          SKIP_BRIDGE=1 client/scripts/build-steps.sh linux "$WORK" out
+          case "$PANDA_EDITION" in support) N=panda-remote-support;; technician) N=panda-remote-technician;; esac
+          cp out/panda-remote-$PANDA_EDITION-$PANDA_VERSION-linux-x86_64.tar.gz out/$N-linux-x86_64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with: { name: "linux-${{ matrix.edition }}", path: out/*, if-no-files-found: error }
+
+  macos:
+    # Experimental until the Windows build is verified in the field (see docs/ci-and-signing.md).
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos
+    needs: [prepare, bridge]
+    runs-on: macos-13
+    env:
+      PANDA_EDITION: support
+      PANDA_RS_PUB_KEY: ${{ secrets.PANDA_RS_PUB_KEY }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Patched source tree
+        run: |
+          pip3 install pillow
+          client/scripts/apply.sh "$WORK"
+      - uses: actions/download-artifact@v4
+        with: { name: bridge, path: client/work/rustdesk }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "${{ env.MAC_RUST_VERSION }}", components: rustfmt }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: "${{ env.FLUTTER_VERSION }}" }
+      - uses: lukka/run-vcpkg@v11
+        with: { vcpkgDirectory: /tmp/vcpkg, vcpkgGitCommitId: "${{ env.VCPKG_COMMIT_ID }}" }
+      - name: Build
+        working-directory: client/work/rustdesk
+        run: |
+          brew install nasm create-dmg
+          $VCPKG_ROOT/vcpkg install --triplet x64-osx --x-install-root="$VCPKG_ROOT/installed"
+          (cd flutter && flutter pub get --enforce-lockfile)
+          python3 ./build.py --flutter --hwcodec --unix-file-copy-paste
+          mkdir -p ../../../out
+          create-dmg --volname "Panda Remote Support" --window-size 640 360 --icon-size 128 \
+            --app-drop-link 460 180 "../../../out/PandaRemoteSupport-$VERSION-macos-x64.dmg" "flutter/build/macos/Build/Products/Release/Panda Remote.app"
+          cp "../../../out/PandaRemoteSupport-$VERSION-macos-x64.dmg" ../../../out/PandaRemoteSupport.dmg
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-support, path: out/*, if-no-files-found: error }
+
+  publish:
+    needs: [prepare, windows, linux]
+    if: always() && needs.windows.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.publish)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Collect + checksums
+        run: |
+          mkdir -p downloads
+          find artifacts -type f ! -path 'artifacts/bridge/*' -exec cp {} downloads/ \;
+          python3 portal/scripts/make-manifest.py downloads "$VERSION"
+          cat downloads/SHA256SUMS.txt
+      - name: Publish to portal
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST || secrets.DEPLOY_HOST || 'remote.pandatechs.com' }}
+        run: |
+          if [[ -z "$DEPLOY_SSH_KEY" ]]; then echo "::warning::DEPLOY_SSH_KEY not set — skipping portal publish"; exit 0; fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" >~/.ssh/id_ed25519; chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >~/.ssh/known_hosts
+          # Binaries first, manifest/sums last so the page never lists a file that is not there yet.
+          rsync -rtv --exclude manifest.json --exclude SHA256SUMS.txt downloads/ "pandadeploy@$DEPLOY_HOST:"
+          rsync -rtv downloads/manifest.json downloads/SHA256SUMS.txt "pandadeploy@$DEPLOY_HOST:"
+          rm -f ~/.ssh/id_ed25519
+      - name: GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "v$VERSION" downloads/* --repo "$GITHUB_REPOSITORY" \
+            --title "Panda Remote $VERSION" \
+            --notes "Panda Remote $VERSION. Corresponding source: this repository at tag v$VERSION (patch set on RustDesk $(. client/UPSTREAM; echo $RUSTDESK_TAG)). SHA-256 checksums in SHA256SUMS.txt."

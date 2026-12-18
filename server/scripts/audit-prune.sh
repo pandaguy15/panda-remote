@@ -21,7 +21,9 @@ prune() { # db table timecol
   local cut="julianday('now', '-$DAYS days')"
   local n; n="$(sqlite3 "$db" "SELECT count(*) FROM $t WHERE julianday($col) < $cut;")"
   [[ "$n" -gt 0 ]] || return 0
-  local out="$ARCHIVE/$(basename "$db" .db)-$t-before-$STAMP.csv.gz"
+  local out base
+  base="$(basename "$db" .db)"
+  out="$ARCHIVE/$base-$t-before-$STAMP.csv.gz"
   sqlite3 -header -csv "$db" "SELECT * FROM $t WHERE julianday($col) < $cut;" | gzip >"$out"
   chmod 600 "$out"
   sqlite3 "$db" "DELETE FROM $t WHERE julianday($col) < $cut;"

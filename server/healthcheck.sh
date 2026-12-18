@@ -10,7 +10,7 @@
 set -uo pipefail
 
 SERVER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SERVER_DIR"
+cd "$SERVER_DIR" || exit 1
 QUIET=0; [[ "${1:-}" == "--quiet" ]] && QUIET=1
 if [[ -f .env ]]; then set -a; . ./.env; set +a; fi
 DOMAIN="${PANDA_DOMAIN:-remote.pandatechs.com}"
@@ -29,8 +29,8 @@ for svc in hbbs hbbr api audit caddy; do
 done
 
 # 2. listening ports (host namespace)
-tcp_listening() { ss -Hltn "sport = :$1" | grep -q .; }
-udp_listening() { ss -Hlun "sport = :$1" | grep -q .; }
+tcp_listening() { [[ -n "$(ss -Hltn "sport = :$1")" ]]; }
+udp_listening() { [[ -n "$(ss -Hlun "sport = :$1")" ]]; }
 for p in 21115 21116 21117 21118 21119 443; do
   if tcp_listening "$p"; then ok "tcp/$p listening"; else bad "tcp/$p not listening"; fi
 done
@@ -44,7 +44,7 @@ if timeout 3 bash -c "</dev/tcp/127.0.0.1/21117" 2>/dev/null; then ok "hbbr acce
 if [[ -s data/keys/id_ed25519.pub && -s data/keys/id_ed25519 ]]; then
   PUB="$(cat data/keys/id_ed25519.pub)"
   ok "key pair present (pub: ${PUB:0:12}…)"
-  if docker compose logs hbbs 2>/dev/null | grep -q "Key: $PUB"; then ok "hbbs enforcing key (-k _)"; else note "hbbs log does not show 'Key: <pub>' (logs may have rotated)"; fi
+  if grep -qF "Key: $PUB" <<<"$(docker compose logs hbbs 2>/dev/null)"; then ok "hbbs enforcing key (-k _)"; else note "hbbs log does not show 'Key: <pub>' (logs may have rotated)"; fi
   perms="$(stat -c %a data/keys/id_ed25519)"
   [[ "$perms" == "600" ]] && ok "private key mode 600" || bad "private key mode is $perms (should be 600)"
 else
