@@ -12,10 +12,29 @@ client/work/
 
 # Secrets — never commit
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p8
+*.asc
+*.gpg
+*.age
+id_rsa*
 *.pfx
 *.p12
 id_ed25519*
 server/data/
+# Runtime data: logs, databases, backups
+*.log
+logs/
+*.db
+*.sqlite
+*.sqlite3
+*.tar.zst
+*.tar.gz.enc
+backups/
 portal/downloads/*
 !portal/downloads/.gitkeep
 
