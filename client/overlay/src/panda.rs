@@ -403,7 +403,14 @@ fn api_url(path: &str) -> String {
 async fn post_json(path: &str, body: serde_json::Value, header: &str) -> Option<serde_json::Value> {
     let fut = crate::common::post_request(api_url(path), body.to_string(), header);
     match hbb_common::tokio::time::timeout(std::time::Duration::from_secs(10), fut).await {
-        Ok(Ok(text)) => serde_json::from_str(&text).ok(),
+        Ok(Ok(text)) => match serde_json::from_str(&text) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                let brief: String = text.chars().take(160).collect();
+                log::warn!("Panda: POST {} returned non-JSON: {}", path, brief);
+                None
+            }
+        },
         Ok(Err(e)) => {
             log::warn!("Panda: POST {} failed: {}", path, e);
             None
@@ -413,6 +420,18 @@ async fn post_json(path: &str, body: serde_json::Value, header: &str) -> Option<
             None
         }
     }
+}
+
+/// Sign-in token handed to the rendezvous server when a session starts.
+///
+/// Upstream sends the technician's access token in the hole-punch request (it is read by
+/// RustDesk Server Pro) and, whenever a token is present, insists on a key exchange that the
+/// server has to start. The open-source hbbs we run never starts one and ignores the token,
+/// so a signed-in technician would time out on every connection ("Failed to secure tcp:
+/// deadline has elapsed"). We therefore never give the token to hbbs: technician identity
+/// reaches the device through `/api/panda/intent` over HTTPS instead.
+pub fn rendezvous_token() -> String {
+    String::new()
 }
 
 /// Device side, called from the Panda gate after the password matched.

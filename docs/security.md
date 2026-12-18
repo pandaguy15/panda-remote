@@ -32,7 +32,7 @@
 **Unattended (Panda Remote Service)**
 - Per-device 32-character random password, generated on the device. It is stored salted and hashed on the device, and in plaintext **only** in the client's shared address book. Only signed-in technicians granted that client can read it.
 - Server authorization on **every** login:
-  - Requires the device token, a single-use 120-second intent from a signed-in technician whose rustdesk-api account is enabled and granted the site, a device that isn't revoked, and a site that isn't disabled.
+  - Requires the device token, a single-use 120-second intent from a signed-in technician (claimed atomically; using one also voids any other pending intent for that technician and device, so a leftover can never authorize a later connection) whose rustdesk-api account is enabled and granted the site, a device that isn't revoked, and a site that isn't disabled.
   - Fails closed if the server is unreachable.
 - Consent per client:
   - On by default for every client.

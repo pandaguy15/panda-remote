@@ -132,6 +132,11 @@ def record_conn(ev, device_ip):
     action = ev.get("action", "")
     dev = s(ev.get("id"), 64) or ""
     conn = int(ev.get("conn_id") or 0)
+    site = s(ev.get("panda_site"), 64)
+    if not site and UNATTENDED and ev.get("panda_mode") == "unattended":
+        # Refused logins carry no site from the client; take it from enrollment so
+        # denied attempts are attributed to the right client in reports.
+        site = UNATTENDED.device_site(dev)
     with db() as con:
         cur = con.execute(
             "SELECT id, opened_at, authorized_at FROM sessions WHERE device_id=? AND conn_id=? "
@@ -142,7 +147,7 @@ def record_conn(ev, device_ip):
                 " edition, site, consent_policy, client_version, opened_at, technician_ip, session_id)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (dev, conn, s(ev.get("uuid")), s(ev.get("panda_hostname")), device_ip,
-                 s(ev.get("panda_mode"), 16), s(ev.get("panda_edition"), 16), s(ev.get("panda_site"), 64),
+                 s(ev.get("panda_mode"), 16), s(ev.get("panda_edition"), 16), site,
                  1 if ev.get("panda_consent") else 0, s(ev.get("panda_version"), 32), now(),
                  s(ev.get("ip"), 64), s(ev.get("session_id"), 64)))
             cur = con.execute("SELECT id, opened_at, authorized_at FROM sessions WHERE rowid=last_insert_rowid()").fetchone()

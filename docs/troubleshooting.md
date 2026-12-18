@@ -22,6 +22,8 @@ Start with `sudo /opt/panda-remote/server/healthcheck.sh`. It checks most server
 | Can't sign in | Account disabled (`panda-admin tech enable`), token expired, IP banned after too many failures (`API_BAN_THRESHOLD`; wait or restart `api`) |
 | Unattended "Access denied: …" | See the table in [technician-guide.md](technician-guide.md) |
 | Shared client address book missing | `panda-admin site grant <client> --group technicians`, then sign out and back in |
+| "Failed to secure tcp: deadline has elapsed" on every connection once signed in | An upstream client build without our patch 0004 hook: it hands the sign-in token to hbbs and then waits for a key exchange the open-source hbbs never starts. Panda builds send no token to hbbs (`panda::rendezvous_token`); after an upstream merge, check that hook is still in `src/ui_session_interface.rs` |
+| Unattended device stays "enrollment pending: server unreachable" | Caddy must route `/api/panda/*` to `audit` (our Caddyfile does). Check `curl https://remote.pandatechs.com/api/panda/rmm/devices` answers JSON, not a 404 page |
 | Slow / laggy session | Probably relayed. Check UDP 21116 is open on both sides so peer-to-peer can work, and check the VM's bandwidth |
 
 ## Server

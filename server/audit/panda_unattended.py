@@ -321,7 +321,16 @@ class Unattended:
             if code != 403:
                 con.execute("UPDATE devices SET last_seen_at=? WHERE device_id=?", (iso(), dev))
             if intent_id:
-                con.execute("UPDATE intents SET used_at=? WHERE id=?", (time.time(), intent_id))
+                t = time.time()
+                # Atomic claim: a concurrent authorize that read the same intent loses here.
+                won = con.execute("UPDATE intents SET used_at=? WHERE id=? AND used_at IS NULL",
+                                  (t, intent_id)).rowcount == 1
+                # One connect can post more than one intent; a leftover must never
+                # authorize a later connection, so consume every pending intent of the pair.
+                con.execute("UPDATE intents SET used_at=? WHERE device_id=? AND tech_rd_id=? "
+                            "AND used_at IS NULL", (t, dev, peer))
+                if not won and res["allow"]:
+                    res = {"allow": False, "reason": "connect intent already used; reconnect"}
         if res["allow"]:
             self._audit("authorize", device_id=dev, peer_id=peer, ip=ip,
                         **{k: v for k, v in res.items() if k != "allow"})
@@ -378,6 +387,14 @@ class Unattended:
             rows = con.execute("SELECT device_id, site, hostname, platform, version, uuid, enrolled_at,"
                                " last_seen_at, revoked_at FROM devices ORDER BY site, hostname").fetchall()
         return 200, {"devices": [dict(r) for r in rows]}
+
+    def device_site(self, device_id):
+        """Site an enrolled device belongs to (also after revocation), or None."""
+        if not device_id:
+            return None
+        with self.db() as con:
+            r = con.execute("SELECT site FROM devices WHERE device_id=?", (device_id,)).fetchone()
+        return r[0] if r else None
 
     def notify_settings(self, site):
         """(enabled, per-site url) for panda-audit's notify-on-connect."""

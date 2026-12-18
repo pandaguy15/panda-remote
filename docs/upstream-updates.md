@@ -9,7 +9,7 @@ What the patches touch in upstream files:
 | 0001 core hooks | `src/lib.rs` (1 line), `src/common.rs` (1 line), `src/server/connection.rs` (gate method + 3 hook lines) | small |
 | 0002 Flutter UI | `desktop_home_page.dart`, `common.dart`, `tabbar_widget.dart`, `server_page.dart`, `main.dart` | small |
 | 0003 metadata | `Cargo.toml`, `libs/portable/Cargo.toml`, `Runner.rc`, `CMakeLists.txt` (Win/Linux), `main.cpp`, `AppInfo.xcconfig` | strings only |
-| 0004 unattended | `connection.rs` (gate), `client/io_loop.rs`, `server.rs`, `core_main.rs` (1-3 lines each) | small |
+| 0004 unattended | `connection.rs` (gate), `client/io_loop.rs`, `server.rs`, `core_main.rs`, `ui_session_interface.rs` (1-3 lines each; the last keeps the sign-in token away from the open-source hbbs) | small |
 
 Everything else is in overlay files that upstream never touches: `src/panda.rs` and `flutter/lib/panda/*`.
 
