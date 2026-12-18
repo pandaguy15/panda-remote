@@ -112,6 +112,19 @@ services:
       - PANDA_SVC_ADMIN_PASSWORD=${PANDA_SVC_ADMIN_PASSWORD:-}
       - PANDA_RMM_TOKEN=${PANDA_RMM_TOKEN:-}
       - PANDA_INTENT_TTL=${PANDA_INTENT_TTL:-120}
+      # sign-in / enrollment lockout + rate limits (panda_guard.py; CJIS 5.5.3 defaults)
+      - GUARD_LOGIN_USER_FAILS=${GUARD_LOGIN_USER_FAILS:-5}
+      - GUARD_LOGIN_USER_WINDOW=${GUARD_LOGIN_USER_WINDOW:-900}
+      - GUARD_LOGIN_USER_LOCK=${GUARD_LOGIN_USER_LOCK:-900}
+      - GUARD_LOGIN_IP_FAILS=${GUARD_LOGIN_IP_FAILS:-20}
+      - GUARD_LOGIN_IP_WINDOW=${GUARD_LOGIN_IP_WINDOW:-3600}
+      - GUARD_LOGIN_IP_LOCK=${GUARD_LOGIN_IP_LOCK:-3600}
+      - GUARD_LOGIN_RATE=${GUARD_LOGIN_RATE:-20}
+      - GUARD_ENROLL_IP_FAILS=${GUARD_ENROLL_IP_FAILS:-10}
+      - GUARD_ENROLL_IP_WINDOW=${GUARD_ENROLL_IP_WINDOW:-900}
+      - GUARD_ENROLL_IP_LOCK=${GUARD_ENROLL_IP_LOCK:-900}
+      - GUARD_ENROLL_RATE=${GUARD_ENROLL_RATE:-120}
+      - GUARD_PANDA_RATE=${GUARD_PANDA_RATE:-600}
     volumes:
       - ./audit:/app:ro
       - ./data/audit:/data
@@ -133,10 +146,11 @@ services:
     environment:
       - PANDA_DOMAIN=${PANDA_DOMAIN}
       - ACME_EMAIL=${ACME_EMAIL:?set ACME_EMAIL in .env}
-      - ADMIN_ALLOW_CIDRS=${ADMIN_ALLOW_CIDRS:-127.0.0.1/32}
       - TLS_MODE=${TLS_MODE:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # admin allowlist snippet, written ONLY by scripts/admin-allow.sh (fail-closed)
+      - ./data/caddy-allow.d:/etc/caddy/allow.d:ro
       - ../portal:/srv/portal:ro
       - ./data/caddy:/data
       - ./data/caddy-config:/config
@@ -144,6 +158,7 @@ services:
       - "80:80/tcp"
       - "443:443/tcp"
       - "443:443/udp"
+      - "127.0.0.1:8081:8081/tcp"     # break-glass admin, VM loopback only (SSH tunnel)
     networks: [panda]
     depends_on: [api, audit]
     restart: unless-stopped

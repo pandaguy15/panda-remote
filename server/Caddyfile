@@ -4,15 +4,32 @@
 #   /downloads/*      client binaries + SHA256SUMS + manifest.json (published by CI)
 #   /api/audit/*      panda-audit (session log; forwards to rustdesk-api)
 #   /api/panda/*      panda-audit (unattended enrollment / authorization, RMM hook)
-#   /api/*            rustdesk-api (technician login, address book, device sysinfo)
-#   /_admin, /api/admin/*   rustdesk-api admin UI — restricted to ADMIN_ALLOW_CIDRS
+#   /api/login        panda-audit login guard (lockout + rate limit) -> rustdesk-api
+#   /api/*            rustdesk-api (address book, device sysinfo, ...)
+#   /_admin, /api/admin/*   rustdesk-api admin UI — only from ADMIN_ALLOW_CIDRS (see below)
 #
-# Env (from docker-compose / .env): PANDA_DOMAIN, ACME_EMAIL, ADMIN_ALLOW_CIDRS, TLS_MODE
+# Admin allowlist, FAIL-CLOSED: Caddy never reads ADMIN_ALLOW_CIDRS itself. Only
+# scripts/admin-allow.sh validates it and writes allow.d/admin-allow.caddy. No file
+# (empty, invalid or never generated) = every admin request gets 403, and a bad value
+# can never stop Caddy (and with it the portal, enrollment and audit) from starting.
+# Break-glass: http://127.0.0.1:8081/_admin/ on the VM itself (SSH tunnel), see below.
+#
+# Env (from docker-compose / .env): PANDA_DOMAIN, ACME_EMAIL, TLS_MODE
 # TLS_MODE is normally empty (automatic Let's Encrypt). Set TLS_MODE="tls internal"
 # only for local/lab testing without public DNS.
 {
 	email {$ACME_EMAIL}
 	admin off
+}
+
+# Admin routes, used by the allowlist snippet and by the loopback listener.
+(panda_admin_routes) {
+	handle /api/admin/login {
+		reverse_proxy audit:8080
+	}
+	handle {
+		reverse_proxy api:21114
+	}
 }
 
 {$PANDA_DOMAIN} {
@@ -32,9 +49,10 @@
 	# --- rustdesk-api admin: allow-listed networks only -------------------------
 	@admin path /_admin /_admin/* /api/admin /api/admin/*
 	handle @admin {
-		@outsider not remote_ip {$ADMIN_ALLOW_CIDRS}
-		respond @outsider "Forbidden" 403
-		reverse_proxy api:21114
+		# allow.d/admin-allow.caddy (generated) = "@admin_allowed remote_ip ...;
+		# handle @admin_allowed { import panda_admin_routes }". Absent = nobody.
+		import /etc/caddy/allow.d/*.caddy
+		respond "Forbidden" 403
 	}
 
 	# rustdesk-api's browser web client and swagger are disabled; refuse them outright.
@@ -48,6 +66,10 @@
 		reverse_proxy audit:8080
 	}
 	handle /api/panda/* {
+		reverse_proxy audit:8080
+	}
+	# technician sign-in: lockout + rate limit in panda-audit, then rustdesk-api
+	handle /api/login {
 		reverse_proxy audit:8080
 	}
 
@@ -85,4 +107,16 @@
 		}
 		format json
 	}
+}
+
+# Break-glass admin access: plain HTTP, published on the VM's loopback only
+# (docker-compose: 127.0.0.1:8081). Reach it with an SSH tunnel:
+#   ssh -L 8081:127.0.0.1:8081 you@remote.pandatechs.com  ->  http://localhost:8081/_admin/
+# Traffic is protected by SSH; anyone who can open that tunnel already has the VM.
+http://:8081 {
+	@admin path /_admin /_admin/* /api/admin /api/admin/*
+	handle @admin {
+		import panda_admin_routes
+	}
+	respond "Not found" 404
 }

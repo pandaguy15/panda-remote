@@ -45,3 +45,4 @@ portal/downloads/*
 .idea/
 __pycache__/
 client/panda.env
+server/data.pre-restore-*/

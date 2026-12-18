@@ -12,7 +12,11 @@
 #   5. prints the server PUBLIC key (goes into the GitHub secret PANDA_RS_PUB_KEY)
 #   6. sets a random rustdesk-api admin password -> /root/panda-remote-admin.txt
 #   7. creates the restricted 'pandadeploy' user CI uses to publish downloads
-#   8. installs systemd timers: healthcheck (5 min), audit prune + backup (daily)
+#   8. installs systemd timers: healthcheck (5 min), audit prune, encrypted backup and
+#      release prune (daily)
+# Also: validates ADMIN_ALLOW_CIDRS (fail-closed, scripts/admin-allow.sh) and, on the
+# first run, creates the backup encryption key pair (/root/panda-remote-backup-key.txt;
+# move it OFF the server, see the final message).
 set -euo pipefail
 
 log()  { printf '\033[1;31m[panda-remote]\033[0m %s\n' "$*"; }
@@ -37,7 +41,7 @@ fi
 log "Installing packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq docker.io docker-compose-v2 ufw sqlite3 rsync curl jq openssl ca-certificates dnsutils >/dev/null
+apt-get install -y -qq docker.io docker-compose-v2 ufw sqlite3 rsync curl jq openssl ca-certificates dnsutils age python3 git >/dev/null
 systemctl enable --now docker >/dev/null
 
 # Larger UDP buffers help hbbs under load (upstream recommendation).
@@ -62,6 +66,14 @@ set_env() { # key value
 [[ -n "${ADMIN_ALLOW_CIDRS:-}" ]] && set_env ADMIN_ALLOW_CIDRS "\"$ADMIN_ALLOW_CIDRS\""
 set -a; . ./.env; set +a
 [[ -n "${PANDA_DOMAIN:-}" ]] || die "PANDA_DOMAIN is empty in server/.env"
+# Backup encryption: age key pair. Only the PUBLIC recipient stays in .env.
+BACKUP_KEY_FILE=/root/panda-remote-backup-key.txt
+if ! grep -q '^BACKUP_AGE_RECIPIENTS=..' .env; then
+  log "Creating the backup encryption key pair"
+  ( umask 077; age-keygen -o "$BACKUP_KEY_FILE" 2>/dev/null )
+  set_env BACKUP_AGE_RECIPIENTS "\"$(age-keygen -y "$BACKUP_KEY_FILE")\""
+  set -a; . ./.env; set +a
+fi
 # Host time zone = audit/report time zone.
 [[ -n "${TZ:-}" ]] && timedatectl set-timezone "$TZ" 2>/dev/null || true
 
@@ -93,8 +105,12 @@ install -d -m 700 data data/keys
 # api data: readable (not writable) by panda-audit (uid/gid 65534) for unattended lookups
 install -d -m 750 -o root -g 65534 data/api
 install -d -m 700 -o 65534 -g 65534 data/audit
-install -d -m 755 data/caddy data/caddy/logs data/caddy-config
-install -d -m 755 "$REPO_DIR/portal/downloads"
+install -d -m 755 data/caddy data/caddy/logs data/caddy-config data/caddy-allow.d
+install -d -m 700 data/deploy
+install -d -m 755 "$REPO_DIR/portal/downloads" "$REPO_DIR/portal/downloads/releases"
+
+# Admin UI allowlist: validated, fail-closed (invalid or empty = closed to the internet).
+scripts/admin-allow.sh || warn "ADMIN_ALLOW_CIDRS is invalid: the admin UI is CLOSED until you fix it in server/.env and run scripts/admin-allow.sh"
 
 log "Starting containers"
 docker compose pull -q
@@ -157,7 +173,8 @@ for unit in "$SERVER_DIR"/systemd/*.service "$SERVER_DIR"/systemd/*.timer; do
   sed "s|@SERVER_DIR@|$SERVER_DIR|g" "$unit" >"/etc/systemd/system/$(basename "$unit")"
 done
 systemctl daemon-reload
-systemctl enable --now panda-remote-healthcheck.timer panda-remote-audit-prune.timer panda-remote-backup.timer >/dev/null
+systemctl enable --now panda-remote-healthcheck.timer panda-remote-audit-prune.timer panda-remote-backup.timer \
+  panda-remote-release-prune.timer >/dev/null
 
 # --- done ---------------------------------------------------------------------------
 "$SERVER_DIR/healthcheck.sh" || warn "healthcheck reported problems (TLS can take a minute on first start)"
@@ -167,7 +184,9 @@ cat <<EOF
 $(printf '\033[1;31m')Panda Remote server is up.$(printf '\033[0m')
 
   Portal:        https://$PANDA_DOMAIN/
-  Admin UI:      https://$PANDA_DOMAIN/_admin/   (from: ${ADMIN_ALLOW_CIDRS})
+  Admin UI:      $(scripts/admin-allow.sh --check 2>&1 | head -n1)
+                 https://$PANDA_DOMAIN/_admin/ from those networks, or via SSH tunnel to this VM:
+                 ssh -L 8081:127.0.0.1:8081 <you>@$PANDA_DOMAIN  ->  http://localhost:8081/_admin/
   Admin login:   see $ADMIN_FILE  (root-only)
 
   SERVER PUBLIC KEY — put this in GitHub secret PANDA_RS_PUB_KEY:
@@ -179,4 +198,18 @@ $(printf '\033[1;31m')Panda Remote server is up.$(printf '\033[0m')
 
   Next: authorize the CI publishing key:
       sudo $SERVER_DIR/scripts/add-deploy-key.sh "ssh-ed25519 AAAA... github-actions"
+
+  Encrypted backups run nightly into /var/backups/panda-remote (scripts/backup.sh).
 EOF
+if [[ -f "$BACKUP_KEY_FILE" ]]; then
+  cat <<EOF
+
+$(printf '\033[1;33m')BACKUP KEY: DO THIS NOW$(printf '\033[0m')
+  $BACKUP_KEY_FILE is the ONLY key that can decrypt the backups.
+  1. Store its contents offline (password manager + USB stick):  sudo cat $BACKUP_KEY_FILE
+  2. Prove a restore works:
+       sudo $SERVER_DIR/scripts/backup.sh
+       sudo $SERVER_DIR/scripts/restore.sh --verify "\$(ls -1t /var/backups/panda-remote/*.tar.age | head -n1)" $BACKUP_KEY_FILE
+  3. Remove it from the server:  sudo shred -u $BACKUP_KEY_FILE
+EOF
+fi
