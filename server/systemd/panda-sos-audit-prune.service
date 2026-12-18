@@ -1,0 +1,7 @@
+[Unit]
+Description=Panda SOS audit retention (archive + prune old session records)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@SERVER_DIR@
+ExecStart=@SERVER_DIR@/scripts/audit-prune.sh

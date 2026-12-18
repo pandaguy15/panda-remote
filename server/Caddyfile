@@ -1,0 +1,78 @@
+# Panda SOS — Caddy front end for remote.pandatechs.com
+#
+#   /                 static download portal (../portal)
+#   /downloads/*      client binaries + SHA256SUMS + manifest.json (published by CI)
+#   /api/*            rustdesk-api (client audit posts, technician login, address book)
+#   /_admin, /api/admin/*   rustdesk-api admin UI — restricted to ADMIN_ALLOW_CIDRS
+#
+# Env (from docker-compose / .env): PANDA_DOMAIN, ACME_EMAIL, ADMIN_ALLOW_CIDRS, TLS_MODE
+# TLS_MODE is normally empty (automatic Let's Encrypt). Set TLS_MODE="tls internal"
+# only for local/lab testing without public DNS.
+{
+	email {$ACME_EMAIL}
+	admin off
+}
+
+{$PANDA_DOMAIN} {
+	{$TLS_MODE}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+		-Server
+	}
+
+	# --- rustdesk-api admin: allow-listed networks only -------------------------
+	@admin path /_admin /_admin/* /api/admin /api/admin/*
+	handle @admin {
+		@outsider not remote_ip {$ADMIN_ALLOW_CIDRS}
+		respond @outsider "Forbidden" 403
+		reverse_proxy api:21114
+	}
+
+	# rustdesk-api's browser web client and swagger are disabled; refuse them outright.
+	@blocked path /webclient* /webclient2* /swagger* /api/swagger*
+	handle @blocked {
+		respond "Not found" 404
+	}
+
+	# --- rustdesk-api public endpoints (clients + technician login) --------------
+	handle /api/* {
+		reverse_proxy api:21114
+	}
+
+	# --- Downloads ----------------------------------------------------------------
+	handle /downloads/* {
+		root * /srv/portal
+		header Cache-Control "no-cache"
+		@binaries path *.exe *.dmg *.deb *.rpm *.AppImage *.tar.gz
+		header @binaries Content-Disposition "attachment"
+		header @binaries X-Robots-Tag "noindex"
+		file_server
+	}
+
+	# --- Portal -------------------------------------------------------------------
+	handle {
+		root * /srv/portal
+		@excluded path /downloads.example* /.git* /README* /scripts/*
+		respond @excluded 404
+		header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		header /assets/* Cache-Control "public, max-age=86400"
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+
+	log {
+		output file /data/logs/access.log {
+			roll_size 50MiB
+			roll_keep 20
+			roll_keep_for 8760h
+		}
+		format json
+	}
+}

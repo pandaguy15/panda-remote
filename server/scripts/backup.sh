@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Nightly backup: server key pair, rustdesk-api DB (online .backup), .env, Caddy
+# certificates. Output: /var/backups/panda-sos/panda-sos-YYYY-MM-DD.tar.gz (0600),
+# keeps BACKUP_KEEP (default 30). Copy these off-box (e.g. to your NAS/B2).
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+DEST="${BACKUP_DIR:-/var/backups/panda-sos}"; KEEP="${BACKUP_KEEP:-30}"
+install -d -m 700 "$DEST"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+cp -a data/keys "$TMP/keys"
+[[ -f data/api/rustdeskapi.db ]] && sqlite3 data/api/rustdeskapi.db ".backup '$TMP/rustdeskapi.db'"
+[[ -f .env ]] && cp .env "$TMP/env"
+[[ -d data/caddy ]] && tar -C data --exclude='caddy/logs' -cf "$TMP/caddy.tar" caddy
+OUT="$DEST/panda-sos-$(date +%F).tar.gz"
+umask 077
+tar -C "$TMP" -czf "$OUT" .
+echo "backup written: $OUT"
+ls -1t "$DEST"/panda-sos-*.tar.gz | tail -n +"$((KEEP + 1))" | xargs -r rm -f

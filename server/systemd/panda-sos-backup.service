@@ -1,0 +1,7 @@
+[Unit]
+Description=Panda SOS nightly backup (keys, audit DB, config)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@SERVER_DIR@
+ExecStart=@SERVER_DIR@/scripts/backup.sh
