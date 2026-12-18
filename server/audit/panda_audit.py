@@ -13,7 +13,9 @@ For every event posted by a Panda Remote client (the machine being supported) it
   2. maintains a `sessions` table (SQLite, data/audit/audit.db): start, end, duration,
      technician id/name/IP, device id/hostname/public IP, mode (attended/unattended),
      site/client tag, consent policy, connection type;
-  3. forwards the original request to rustdesk-api so its admin UI keeps working;
+  3. forwards the original request to rustdesk-api (in the background) so its admin
+     UI keeps working; answers the client with an EMPTY 200 (RustDesk 1.5.x treats
+     anything else as a failure and retries) and drops retries by their nonce;
   4. optionally POSTs a JSON notification to NOTIFY_WEBHOOK_URL (or the site's own
      webhook) when an authorized session starts ("notify on connect"; Teams/Slack/n8n).
 
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS file_events (
   is_file INTEGER, info TEXT, mode TEXT, site TEXT
 );
 CREATE TABLE IF NOT EXISTS chain_state (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS seen_nonces (nonce TEXT PRIMARY KEY, at REAL NOT NULL);  -- client retry dedupe
 """
 
 
@@ -212,6 +215,34 @@ def notify(session_id):
     threading.Thread(target=send, daemon=True).start()
 
 
+NONCE_TTL = 3600
+
+
+def claim_nonce(nonce):
+    """True if this nonce is new (and records it); False for a retry already stored."""
+    with db() as con:
+        con.execute("DELETE FROM seen_nonces WHERE at < ?", (dt.datetime.now().timestamp() - NONCE_TTL,))
+        try:
+            con.execute("INSERT INTO seen_nonces(nonce, at) VALUES(?, ?)", (nonce, dt.datetime.now().timestamp()))
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+
+def release_nonce(nonce):
+    with db() as con:
+        con.execute("DELETE FROM seen_nonces WHERE nonce=?", (nonce,))
+
+
+def forward_upstream(path, raw, ip):
+    try:
+        req = urllib.request.Request(UPSTREAM + path, data=raw, method="POST", headers={
+            "Content-Type": "application/json", "X-Forwarded-For": ip})
+        urllib.request.urlopen(req, timeout=10).read()
+    except Exception as e:
+        log.warning("forward to rustdesk-api failed: %s", e)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "panda-audit"
     sys_version = ""
@@ -268,27 +299,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, b'{"error":"bad json"}')
         ip = self.client_ip()
         kind = "conn" if self.path.endswith("/conn") else "file"
+        nonce = s(ev.get("nonce"), 64)
         try:
             with _lock:
-                append_chain({"received_at": now(), "kind": kind, "device_ip": ip, "data": ev})
-                if kind == "conn":
-                    sid = record_conn(ev, ip)
-                else:
-                    record_file(ev)
-                    sid = None
+                if nonce and not claim_nonce(nonce):
+                    return self.reply(200, b"")  # retry of an event already stored
+                try:
+                    append_chain({"received_at": now(), "kind": kind, "device_ip": ip, "data": ev})
+                    if kind == "conn":
+                        sid = record_conn(ev, ip)
+                    else:
+                        record_file(ev)
+                        sid = None
+                except Exception:
+                    if nonce:
+                        release_nonce(nonce)  # let the client's retry store it
+                    raise
             if sid:
                 notify(sid)
-        except Exception:
-            log.exception("failed to record audit event")
-        # Forward to rustdesk-api (its admin UI shows the same events).
-        try:
-            req = urllib.request.Request(UPSTREAM + self.path, data=raw, method="POST", headers={
-                "Content-Type": "application/json", "X-Forwarded-For": ip})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                return self.reply(r.status, r.read())
         except Exception as e:
-            log.warning("forward to rustdesk-api failed: %s", e)
-            return self.reply(200)  # recorded locally; don't make clients retry forever
+            log.exception("failed to record audit event")
+            # RustDesk retries 2xx-with-{"error"} bodies (same nonce).
+            return self.reply(200, json.dumps({"error": f"panda-audit: {type(e).__name__}"}).encode())
+        # Forward to rustdesk-api in the background (its admin UI shows the same
+        # events); its reply never reaches the client.
+        threading.Thread(target=forward_upstream, args=(self.path, raw, ip), daemon=True).start()
+        # RustDesk 1.5.x treats only an EMPTY 2xx body as "stored".
+        return self.reply(200, b"")
 
 
     def panda_post(self):
