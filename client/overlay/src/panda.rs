@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Panda Technologies. Part of Panda Remote, a modified RustDesk; see PANDA-NOTICE.
 //! Panda Remote — branding, baked-in server config and security policy.
 //!
 //! Everything Panda-specific in the Rust core lives in this file. Upstream files

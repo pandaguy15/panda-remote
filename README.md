@@ -112,7 +112,9 @@ client/scripts/docker-build-linux.sh           # -> dist/panda-remote-support-<v
 
 ## License
 
-AGPL-3.0, the same as RustDesk. See [LICENSE](LICENSE). The client shows an "Open-source licenses"
+AGPL-3.0, the same as RustDesk. See [LICENSE](LICENSE). [NOTICE](NOTICE) credits the upstream
+projects (RustDesk, rustdesk-server, rustdesk-api, Caddy) and lists every upstream file Panda Technologies changed
+and why. `apply.sh` copies it into the patched source tree as `PANDA-NOTICE`. The client shows an "Open-source licenses"
 notice, and the portal links to the corresponding source ([portal/source.html](portal/source.html)).
 Anyone who receives a binary must be able to get the source of that exact version. Keep this repository public, or
 otherwise provide it.

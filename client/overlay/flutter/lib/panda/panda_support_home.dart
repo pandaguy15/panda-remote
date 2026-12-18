@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Panda Technologies. Part of Panda Remote, a modified RustDesk; see PANDA-NOTICE.
 // Panda Remote Support — the single screen the customer sees.
 //
 //   [logo]  Panda Remote Support

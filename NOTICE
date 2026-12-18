@@ -1,0 +1,91 @@
+Panda Remote
+Copyright (C) 2026 Panda Technologies
+
+Panda Remote is a modified version of RustDesk, distributed under the GNU Affero
+General Public License, version 3 (see LICENSE). Corresponding source for every
+binary published at https://remote.pandatechs.com is this repository at the tag
+named in the binary's version.
+
+-------------------------------------------------------------------------------
+Upstream projects
+-------------------------------------------------------------------------------
+
+RustDesk (client)                       AGPL-3.0
+  https://github.com/rustdesk/rustdesk
+  Copyright (C) Purslane Tech Pte. Ltd. and the RustDesk contributors.
+  Pinned release: see client/UPSTREAM (tag 1.5.5, commit c8fcee54fa30).
+  Not vendored here: client/scripts/apply.sh fetches that exact commit and
+  applies client/patches/*.patch and client/overlay/ on top of it.
+
+rustdesk-server (hbbs, hbbr)            AGPL-3.0, used unmodified
+  https://github.com/rustdesk/rustdesk-server
+  Official Docker image rustdesk/rustdesk-server, version pinned in
+  server/docker-compose.yml.
+
+rustdesk-api                            MIT, used unmodified
+  https://github.com/lejianwen/rustdesk-api
+  Copyright (c) lejianwen. Docker image pinned in server/docker-compose.yml.
+
+Caddy                                   Apache-2.0, used unmodified
+  https://github.com/caddyserver/caddy (official Docker image)
+
+RustDesk's own third-party dependencies keep their licenses; the client shows
+them under "Open-source licenses".
+
+"RustDesk" is a trademark of its owners. Panda Remote is not affiliated with or
+endorsed by the RustDesk project, and RustDesk branding is removed from the
+product.
+
+-------------------------------------------------------------------------------
+What Panda Technologies changed (AGPL-3.0 section 5(a))
+-------------------------------------------------------------------------------
+
+All changes were made by Panda Technologies, 2026-12 and later; the git history
+of this repository records the exact date of every change.
+
+New files (Panda Technologies, AGPL-3.0):
+  src/panda.rs                                 branding, baked-in server config,
+                                               consent gate, unattended
+                                               enrollment/authorization
+  flutter/lib/panda/panda_brand.dart           brand constants, edition helpers
+  flutter/lib/panda/panda_support_home.dart    one-screen customer UI
+
+Modified upstream files (one-line hooks into the files above unless noted):
+
+  Patch 0001, core hooks
+    src/common.rs, src/lib.rs, src/server/connection.rs
+    (password-then-Accept consent gate, audit event decoration)
+
+  Patch 0002, Flutter UI hooks
+    flutter/lib/common.dart, flutter/lib/main.dart,
+    flutter/lib/desktop/pages/desktop_home_page.dart,
+    flutter/lib/desktop/pages/server_page.dart,
+    flutter/lib/desktop/widgets/tabbar_widget.dart
+    (Panda screen, red/white theme, window titles, connection banner,
+    quit on close for the Support edition)
+
+  Patch 0003, product metadata
+    Cargo.toml, libs/portable/Cargo.toml, flutter/linux/CMakeLists.txt,
+    flutter/windows/CMakeLists.txt, flutter/windows/runner/Runner.rc,
+    flutter/windows/runner/main.cpp,
+    flutter/macos/Runner/Configs/AppInfo.xcconfig
+    (product name, binary names, bundle ids, version resources)
+
+  Patch 0004, unattended hooks
+    src/server/connection.rs, src/client/io_loop.rs, src/server.rs,
+    src/core_main.rs, src/ui_session_interface.rs
+    (server-side authorization for unattended logins, technician connect
+    intent, enrollment on service start, --panda-* command line, sign-in
+    token kept away from the open-source rendezvous server)
+
+  Icons and images under res/, flutter/windows/runner/resources/,
+  flutter/macos/Runner/ and libs/portable/src/res/ are regenerated from
+  client/branding/logo.png at build time.
+
+  Windows installer: the upstream WiX project (res/msi) is post-processed by
+  client/installer/panda_msi.py (enrollment properties, unenroll on
+  uninstall, Panda/AGPL license page, product strings).
+
+Server side, Panda's own components (AGPL-3.0): server/audit/ (panda-audit
+session log and unattended authorization service), server/*.sh,
+server/scripts/, server/Caddyfile, server/docker-compose.yml, portal/.

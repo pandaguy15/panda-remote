@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Panda Technologies. Part of Panda Remote, a modified RustDesk; see PANDA-NOTICE.
 // Panda Remote — branding constants and edition helpers for the Flutter UI.
 //
 // The edition is baked into the Rust core at build time (PANDA_EDITION) and
