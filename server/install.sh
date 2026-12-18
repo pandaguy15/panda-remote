@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Panda SOS server installer — fresh Ubuntu 24.04 VM.
+# Panda Remote server installer — fresh Ubuntu 24.04 VM.
 #
 #   sudo PANDA_DOMAIN=remote.pandatechs.com ACME_EMAIL=it@pandatechs.com ./server/install.sh
 #
@@ -10,12 +10,12 @@
 #   3. opens the firewall (22, 80, 443, 21115-21119/tcp, 21116/udp)
 #   4. starts hbbs + hbbr (-k _), rustdesk-api, Caddy
 #   5. prints the server PUBLIC key (goes into the GitHub secret PANDA_RS_PUB_KEY)
-#   6. sets a random rustdesk-api admin password -> /root/panda-sos-admin.txt
+#   6. sets a random rustdesk-api admin password -> /root/panda-remote-admin.txt
 #   7. creates the restricted 'pandadeploy' user CI uses to publish downloads
 #   8. installs systemd timers: healthcheck (5 min), audit prune + backup (daily)
 set -euo pipefail
 
-log()  { printf '\033[1;31m[panda-sos]\033[0m %s\n' "$*"; }
+log()  { printf '\033[1;31m[panda-remote]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
 
@@ -25,7 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SERVER_DIR="$REPO_DIR/server"
 DEPLOY_USER="${DEPLOY_USER:-pandadeploy}"
-[[ -f "$SERVER_DIR/docker-compose.yml" ]] || die "run from a full checkout of the panda-sos repo (expected $SERVER_DIR/docker-compose.yml)"
+[[ -f "$SERVER_DIR/docker-compose.yml" ]] || die "run from a full checkout of the panda-remote repo (expected $SERVER_DIR/docker-compose.yml)"
 
 # --- 0. OS check ---------------------------------------------------------------
 . /etc/os-release
@@ -41,7 +41,7 @@ apt-get install -y -qq docker.io docker-compose-v2 ufw sqlite3 rsync curl jq ope
 systemctl enable --now docker >/dev/null
 
 # Larger UDP buffers help hbbs under load (upstream recommendation).
-cat >/etc/sysctl.d/90-panda-sos.conf <<'EOF'
+cat >/etc/sysctl.d/90-panda-remote.conf <<'EOF'
 net.core.rmem_max=52428800
 net.core.wmem_max=52428800
 EOF
@@ -78,11 +78,11 @@ log "Configuring ufw"
 ufw --force default deny incoming >/dev/null
 ufw --force default allow outgoing >/dev/null
 ufw limit OpenSSH >/dev/null
-ufw allow 80/tcp comment 'Panda SOS http->https + ACME' >/dev/null
-ufw allow 443/tcp comment 'Panda SOS portal/api' >/dev/null
-ufw allow 443/udp comment 'Panda SOS http3' >/dev/null
-ufw allow 21115:21119/tcp comment 'Panda SOS hbbs/hbbr' >/dev/null
-ufw allow 21116/udp comment 'Panda SOS hbbs' >/dev/null
+ufw allow 80/tcp comment 'Panda Remote http->https + ACME' >/dev/null
+ufw allow 443/tcp comment 'Panda Remote portal/api' >/dev/null
+ufw allow 443/udp comment 'Panda Remote http3' >/dev/null
+ufw allow 21115:21119/tcp comment 'Panda Remote hbbs/hbbr' >/dev/null
+ufw allow 21116/udp comment 'Panda Remote hbbs' >/dev/null
 ufw --force enable >/dev/null
 # NOTE: Docker publishes ports via its own iptables chains, which bypass ufw.
 # Only the ports listed in docker-compose.yml are published; the API (21114) is not.
@@ -107,7 +107,7 @@ PUBKEY="$(cat data/keys/id_ed25519.pub)"
 docker compose restart api >/dev/null
 
 # --- 6. admin password --------------------------------------------------------------
-ADMIN_FILE=/root/panda-sos-admin.txt
+ADMIN_FILE=/root/panda-remote-admin.txt
 if [[ ! -s "$ADMIN_FILE" ]]; then
   log "Setting rustdesk-api admin password"
   for _ in $(seq 1 30); do docker compose exec -T api true 2>/dev/null && break; sleep 1; done
@@ -115,7 +115,7 @@ if [[ ! -s "$ADMIN_FILE" ]]; then
   ADMIN_PW="$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-20)"
   docker compose exec -T api ./apimain reset-admin-pwd "$ADMIN_PW" >/dev/null
   umask 077
-  printf 'Panda SOS admin (rustdesk-api)\nURL:      https://%s/_admin/\nUser:     admin\nPassword: %s\n' \
+  printf 'Panda Remote admin (rustdesk-api)\nURL:      https://%s/_admin/\nUser:     admin\nPassword: %s\n' \
     "$PANDA_DOMAIN" "$ADMIN_PW" >"$ADMIN_FILE"
 fi
 
@@ -137,14 +137,14 @@ for unit in "$SERVER_DIR"/systemd/*.service "$SERVER_DIR"/systemd/*.timer; do
   sed "s|@SERVER_DIR@|$SERVER_DIR|g" "$unit" >"/etc/systemd/system/$(basename "$unit")"
 done
 systemctl daemon-reload
-systemctl enable --now panda-sos-healthcheck.timer panda-sos-audit-prune.timer panda-sos-backup.timer >/dev/null
+systemctl enable --now panda-remote-healthcheck.timer panda-remote-audit-prune.timer panda-remote-backup.timer >/dev/null
 
 # --- done ---------------------------------------------------------------------------
 "$SERVER_DIR/healthcheck.sh" || warn "healthcheck reported problems (TLS can take a minute on first start)"
 
 cat <<EOF
 
-$(printf '\033[1;31m')Panda SOS server is up.$(printf '\033[0m')
+$(printf '\033[1;31m')Panda Remote server is up.$(printf '\033[0m')
 
   Portal:        https://$PANDA_DOMAIN/
   Admin UI:      https://$PANDA_DOMAIN/_admin/   (from: ${ADMIN_ALLOW_CIDRS})
@@ -155,7 +155,7 @@ $(printf '\033[1;31m')Panda SOS server is up.$(printf '\033[0m')
       $PUBKEY
 
   Back up $SERVER_DIR/data/keys/ somewhere safe. If the key pair is lost,
-  every Panda SOS build must be rebuilt with the new public key.
+  every Panda Remote build must be rebuilt with the new public key.
 
   Next: authorize the CI publishing key:
       sudo $SERVER_DIR/scripts/add-deploy-key.sh "ssh-ed25519 AAAA... github-actions"

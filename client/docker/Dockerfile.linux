@@ -1,11 +1,11 @@
-# Panda SOS — reproducible Linux build environment.
+# Panda Remote — reproducible Linux build environment.
 #
 # Used for (a) local compile verification of the patch set and (b) building the
 # Linux client without polluting the host. Toolchain versions mirror upstream
 # RustDesk's CI (see client/UPSTREAM and .github/workflows/client-build.yml);
 # bump them together when moving to a new upstream tag.
 #
-#   docker build -t panda-sos-builder -f client/docker/Dockerfile.linux client/docker
+#   docker build -t panda-remote-builder -f client/docker/Dockerfile.linux client/docker
 #   client/scripts/docker-build-linux.sh          # applies patches + builds inside it
 FROM ubuntu:22.04
 
@@ -27,7 +27,8 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # vcpkg (C/C++ codec deps: libvpx, libyuv, opus, aom, libjpeg-turbo, ffmpeg)
-ENV VCPKG_ROOT=/opt/vcpkg VCPKG_FORCE_SYSTEM_BINARIES=1
+# vcpkg downloads its own pinned CMake (the baseline needs CMake 4.x; Ubuntu ships 3.22).
+ENV VCPKG_ROOT=/opt/vcpkg
 RUN git clone https://github.com/microsoft/vcpkg $VCPKG_ROOT \
     && cd $VCPKG_ROOT && git checkout $VCPKG_COMMIT_ID && ./bootstrap-vcpkg.sh -disableMetrics
 
@@ -46,8 +47,9 @@ RUN git clone -q --depth 1 --branch $FLUTTER_VERSION https://github.com/flutter/
     && /opt/flutter/bin/flutter precache --linux \
     && /opt/flutter-bridge/bin/flutter --version >/dev/null
 
-# Pre-build vcpkg deps from the upstream manifest so container builds are fast.
-COPY vcpkg.json /opt/vcpkg-manifest/vcpkg.json
+# Pre-build vcpkg deps from the upstream manifest (vcpkg.json + res/vcpkg overlay
+# ports, staged by client/scripts/docker-build-linux.sh) so container builds are fast.
+COPY vcpkg-manifest/ /opt/vcpkg-manifest/
 RUN cd /opt/vcpkg-manifest && $VCPKG_ROOT/vcpkg install --triplet x64-linux \
       --x-install-root=$VCPKG_ROOT/installed || \
     (find $VCPKG_ROOT/buildtrees -name '*.log' -newer vcpkg.json | head -20 | xargs tail -n 30; exit 1)

@@ -1,4 +1,4 @@
-# Panda SOS — Caddy front end for remote.pandatechs.com
+# Panda Remote — Caddy front end for remote.pandatechs.com
 #
 #   /                 static download portal (../portal)
 #   /downloads/*      client binaries + SHA256SUMS + manifest.json (published by CI)

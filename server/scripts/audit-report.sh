@@ -7,7 +7,7 @@
 #
 # Columns: start, end, duration, customer device ID, technician ID, technician
 # name, technician IP, connection type. Times are server local time (TZ in .env).
-# Rows are written by the *customer's* Panda SOS client when a session opens and
+# Rows are written by the *customer's* Panda Remote client when a session opens and
 # closes (RustDesk "conn audit"), so a session that is killed abruptly may show
 # no end time.
 set -euo pipefail

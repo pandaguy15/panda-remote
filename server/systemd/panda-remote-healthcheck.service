@@ -1,5 +1,5 @@
 [Unit]
-Description=Panda SOS server healthcheck
+Description=Panda Remote server healthcheck
 After=docker.service
 
 [Service]

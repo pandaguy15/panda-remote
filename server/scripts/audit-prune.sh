@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Delete audit rows older than AUDIT_RETENTION_DAYS (server/.env, default 365).
-# Run daily by panda-sos-audit-prune.timer. Records are exported to a dated CSV
+# Run daily by panda-remote-audit-prune.timer. Records are exported to a dated CSV
 # under data/audit-archive/ before deletion so nothing disappears silently.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

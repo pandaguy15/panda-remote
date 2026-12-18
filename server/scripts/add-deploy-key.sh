@@ -2,7 +2,7 @@
 # Authorize the GitHub Actions publishing key for the restricted deploy user.
 # The key may ONLY rsync into portal/downloads (rrsync), no shell, no forwarding.
 #
-#   sudo ./scripts/add-deploy-key.sh "ssh-ed25519 AAAA... panda-sos-ci"
+#   sudo ./scripts/add-deploy-key.sh "ssh-ed25519 AAAA... panda-remote-ci"
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
 [[ $# -eq 1 && "$1" == ssh-* ]] || { echo "usage: $0 \"ssh-ed25519 AAAA... comment\"" >&2; exit 1; }
