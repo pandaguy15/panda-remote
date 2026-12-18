@@ -1,0 +1,8 @@
+[Unit]
+Description=Panda SOS server healthcheck
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=@SERVER_DIR@
+ExecStart=@SERVER_DIR@/healthcheck.sh --quiet

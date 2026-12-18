@@ -1,0 +1,114 @@
+# Panda SOS server stack — remote.pandatechs.com
+#
+#   hbbs   RustDesk ID/rendezvous server   21115/tcp 21116/tcp+udp 21118/tcp
+#   hbbr   RustDesk relay server            21117/tcp 21119/tcp
+#   api    rustdesk-api (audit log, technician accounts, address book) — internal only
+#   caddy  HTTPS (auto TLS): download portal + /api reverse proxy       80/tcp 443/tcp+udp
+#
+# All configuration comes from .env (copy .env.example). Persistent state lives
+# under ./data (keys, audit database, TLS certificates) — back it up.
+name: panda-sos
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "${LOG_MAX_SIZE:-50m}"
+    max-file: "${LOG_MAX_FILES:-20}"
+
+networks:
+  panda:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+services:
+  hbbs:
+    image: rustdesk/rustdesk-server:${RUSTDESK_SERVER_VERSION:-1.1.16}
+    container_name: panda-hbbs
+    # -k _  : generate/load ./data/keys/id_ed25519 and REJECT clients that do not
+    #         carry the matching public key (our builds bake it in).
+    # -r    : relay server handed to clients.
+    command: hbbs -r ${PANDA_DOMAIN:?set PANDA_DOMAIN in .env}:21117 -k _
+    environment:
+      - RUST_LOG=${RUST_LOG:-info}
+      - ALWAYS_USE_RELAY=${ALWAYS_USE_RELAY:-N}
+      - TZ=${TZ:-America/Chicago}
+    volumes:
+      - ./data/keys:/root
+    ports:
+      - "21115:21115/tcp"
+      - "21116:21116/tcp"
+      - "21116:21116/udp"
+      - "21118:21118/tcp"
+    networks: [panda]
+    depends_on: [hbbr]
+    restart: unless-stopped
+    logging: *logging
+
+  hbbr:
+    image: rustdesk/rustdesk-server:${RUSTDESK_SERVER_VERSION:-1.1.16}
+    container_name: panda-hbbr
+    # hbbr does NOT enforce the key unless told to; -k _ makes it require ours too.
+    command: hbbr -k _
+    environment:
+      - RUST_LOG=${RUST_LOG:-info}
+      - TZ=${TZ:-America/Chicago}
+    volumes:
+      - ./data/keys:/root
+    ports:
+      - "21117:21117/tcp"
+      - "21119:21119/tcp"
+    networks: [panda]
+    restart: unless-stopped
+    logging: *logging
+
+  api:
+    image: lejianwen/rustdesk-api:${RUSTDESK_API_VERSION:-v2.7}
+    container_name: panda-api
+    environment:
+      - TZ=${TZ:-America/Chicago}
+      - RUSTDESK_API_LANG=en
+      - RUSTDESK_API_ADMIN_TITLE=Panda SOS Admin
+      - RUSTDESK_API_APP_REGISTER=false          # technicians are created by an admin only
+      - RUSTDESK_API_APP_WEB_CLIENT=0            # no browser-based remote control
+      - RUSTDESK_API_APP_SHOW_SWAGGER=0
+      - RUSTDESK_API_APP_CAPTCHA_THRESHOLD=3
+      - RUSTDESK_API_APP_BAN_THRESHOLD=${API_BAN_THRESHOLD:-10}
+      - RUSTDESK_API_APP_TOKEN_EXPIRE=${API_TOKEN_EXPIRE:-72h}
+      - RUSTDESK_API_GIN_TRUST_PROXY=172.31.250.0/24
+      - RUSTDESK_API_RUSTDESK_ID_SERVER=${PANDA_DOMAIN}:21116
+      - RUSTDESK_API_RUSTDESK_RELAY_SERVER=${PANDA_DOMAIN}:21117
+      - RUSTDESK_API_RUSTDESK_API_SERVER=https://${PANDA_DOMAIN}
+      - RUSTDESK_API_RUSTDESK_KEY_FILE=/keys/id_ed25519.pub
+      - RUSTDESK_API_RUSTDESK_PERSONAL=1
+      - RUSTDESK_API_LOGGER_LEVEL=info
+    volumes:
+      - ./data/api:/app/data                     # rustdeskapi.db (audit log lives here)
+      - ./data/keys:/keys:ro
+    expose: ["21114"]                            # NOT published; reached only via Caddy
+    networks: [panda]
+    depends_on: [hbbs]
+    restart: unless-stopped
+    logging: *logging
+
+  caddy:
+    image: caddy:${CADDY_VERSION:-2.10-alpine}
+    container_name: panda-caddy
+    environment:
+      - PANDA_DOMAIN=${PANDA_DOMAIN}
+      - ACME_EMAIL=${ACME_EMAIL:?set ACME_EMAIL in .env}
+      - ADMIN_ALLOW_CIDRS=${ADMIN_ALLOW_CIDRS:-127.0.0.1/32}
+      - TLS_MODE=${TLS_MODE:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../portal:/srv/portal:ro
+      - ./data/caddy:/data
+      - ./data/caddy-config:/config
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp"
+    networks: [panda]
+    depends_on: [api]
+    restart: unless-stopped
+    logging: *logging
