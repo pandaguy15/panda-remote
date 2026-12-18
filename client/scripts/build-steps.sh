@@ -39,7 +39,11 @@ patch_flutter_sdk() {
 }
 
 linux() {
-  bridge
+  if [[ "${SKIP_BRIDGE:-0}" == "1" && -f flutter/lib/generated_bridge.dart ]]; then
+    echo "==> using pre-generated bridge"
+  else
+    bridge
+  fi
   echo "==> cargo build ($CARGO_FEATURES) edition=$PANDA_EDITION"
   cargo build --locked --lib --release --features "${CARGO_FEATURES:-flutter}"
   patch_flutter_sdk

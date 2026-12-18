@@ -1,0 +1,33 @@
+# Lint/validate the server stack and portal on every push/PR touching them.
+name: Server & portal checks
+on:
+  push:
+    paths: ["server/**", "portal/**", ".github/workflows/server-ci.yml"]
+  pull_request:
+    paths: ["server/**", "portal/**"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: shellcheck
+        run: shellcheck -S warning server/*.sh server/scripts/*.sh client/scripts/*.sh
+      - name: compose config
+        working-directory: server
+        run: cp .env.example .env && docker compose config -q
+      - name: Caddyfile validate
+        working-directory: server
+        run: |
+          docker run --rm -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -e PANDA_DOMAIN=remote.pandatechs.com -e ACME_EMAIL=it@example.com \
+            -e ADMIN_ALLOW_CIDRS=127.0.0.1/32 -e TLS_MODE= caddy:2.10-alpine \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: python syntax
+        run: python3 -m py_compile server/audit/*.py portal/scripts/*.py client/scripts/*.py
+      - name: patch set applies to pinned upstream
+        run: |
+          sudo apt-get install -y python3-pil
+          client/scripts/apply.sh "$RUNNER_TEMP/rustdesk"
