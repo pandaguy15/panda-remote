@@ -90,6 +90,7 @@ ufw --force enable >/dev/null
 # --- 4. data dirs + stack ----------------------------------------------------------
 log "Preparing data directories"
 install -d -m 700 data data/keys data/api
+install -d -m 700 -o 65534 -g 65534 data/audit
 install -d -m 755 data/caddy data/caddy/logs data/caddy-config
 install -d -m 755 "$REPO_DIR/portal/downloads"
 

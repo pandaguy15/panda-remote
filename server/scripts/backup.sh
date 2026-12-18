@@ -9,6 +9,11 @@ install -d -m 700 "$DEST"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 cp -a data/keys "$TMP/keys"
 [[ -f data/api/rustdeskapi.db ]] && sqlite3 data/api/rustdeskapi.db ".backup '$TMP/rustdeskapi.db'"
+if [[ -f data/audit/audit.db ]]; then
+  mkdir -p "$TMP/audit"
+  sqlite3 data/audit/audit.db ".backup '$TMP/audit/audit.db'"
+  cp -a data/audit/events-*.jsonl "$TMP/audit/" 2>/dev/null || true
+fi
 [[ -f .env ]] && cp .env "$TMP/env"
 [[ -d data/caddy ]] && tar -C data --exclude='caddy/logs' -cf "$TMP/caddy.tar" caddy
 OUT="$DEST/panda-remote-$(date +%F).tar.gz"

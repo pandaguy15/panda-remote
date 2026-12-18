@@ -23,7 +23,7 @@ note() { [[ $QUIET -eq 1 ]] || printf '  \033[33mWARN\033[0m  %s\n' "$*"; }
 [[ $QUIET -eq 1 ]] || echo "Panda Remote healthcheck — $DOMAIN — $(date -Is)"
 
 # 1. containers
-for svc in hbbs hbbr api caddy; do
+for svc in hbbs hbbr api audit caddy; do
   state="$(docker compose ps --format '{{.State}}' "$svc" 2>/dev/null | head -n1)"
   if [[ "$state" == "running" ]]; then ok "container $svc running"; else bad "container $svc is '${state:-missing}'"; fi
 done
