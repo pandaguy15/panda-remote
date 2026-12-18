@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""panda-audit — Panda Remote session audit receiver.
+
+Sits in front of rustdesk-api for the client audit endpoints:
+
+    Caddy  /api/audit/conn, /api/audit/file  ->  panda-audit:8080  ->  api:21114
+
+For every event posted by a Panda Remote client (the machine being supported) it
+
+  1. appends the raw event to a hash-chained JSONL log (data/audit/events-YYYY-MM.jsonl)
+     — each line carries sha256(prev_chain + event), so edits/deletions are detectable
+     (scripts/audit-verify.sh);
+  2. maintains a `sessions` table (SQLite, data/audit/audit.db): start, end, duration,
+     technician id/name/IP, device id/hostname/public IP, mode (attended/unattended),
+     site/client tag, consent policy, connection type;
+  3. forwards the original request to rustdesk-api so its admin UI keeps working;
+  4. optionally POSTs a JSON notification to NOTIFY_WEBHOOK_URL when an authorized
+     session starts (Phase 7 "notify on connect"; e.g. a Teams/Slack/n8n webhook).
+
+Standard library only. Configuration via environment:
+    LISTEN=0.0.0.0:8080  UPSTREAM=http://api:21114  DATA_DIR=/data
+    NOTIFY_WEBHOOK_URL=  (empty = disabled)   TRUST_PROXY=172.31.250.0/24
+"""
+import datetime as dt
+import hashlib
+import ipaddress
+import json
+import logging
+import os
+import sqlite3
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LISTEN = os.environ.get("LISTEN", "0.0.0.0:8080")
+UPSTREAM = os.environ.get("UPSTREAM", "http://api:21114").rstrip("/")
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+NOTIFY_URL = os.environ.get("NOTIFY_WEBHOOK_URL", "").strip()
+TRUST_PROXY = ipaddress.ip_network(os.environ.get("TRUST_PROXY", "172.31.250.0/24"))
+MAX_BODY = 64 * 1024
+CONN_TYPES = {0: "remote desktop", 1: "file transfer", 2: "port forward",
+              3: "camera", 4: "terminal"}
+
+log = logging.getLogger("panda-audit")
+_lock = threading.Lock()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id       TEXT NOT NULL,          -- customer/device RustDesk ID (session code)
+  conn_id         INTEGER NOT NULL,
+  device_uuid     TEXT,
+  device_hostname TEXT,
+  device_ip       TEXT,                   -- public IP the device posted from
+  mode            TEXT,                   -- attended | unattended
+  edition         TEXT,                   -- support | service
+  site            TEXT,                   -- client/site tag (unattended)
+  consent_policy  INTEGER,                -- 1 = Accept click required
+  client_version  TEXT,
+  opened_at       TEXT NOT NULL,          -- TCP connection opened (UTC ISO-8601)
+  authorized_at   TEXT,                   -- login succeeded (NULL = never authorized)
+  closed_at       TEXT,
+  duration_s      INTEGER,                -- closed_at - authorized_at (or opened_at)
+  technician_id   TEXT,
+  technician_name TEXT,
+  technician_ip   TEXT,
+  conn_type       TEXT,
+  primary_auth    INTEGER,                -- RustDesk ConnAuditPrimaryAuth code
+  session_id      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_device ON sessions(device_id, conn_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_opened ON sessions(opened_at);
+CREATE TABLE IF NOT EXISTS file_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, device_id TEXT,
+  technician_id TEXT, technician_name TEXT, direction INTEGER, path TEXT,
+  is_file INTEGER, info TEXT, mode TEXT, site TEXT
+);
+CREATE TABLE IF NOT EXISTS chain_state (k TEXT PRIMARY KEY, v TEXT);
+"""
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def db():
+    con = sqlite3.connect(os.path.join(DATA_DIR, "audit.db"), timeout=30)
+    con.execute("PRAGMA journal_mode=WAL")
+    return con
+
+
+def init():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with db() as con:
+        con.executescript(SCHEMA)
+
+
+def append_chain(record):
+    """Append one event to this month's JSONL file with a running hash chain."""
+    with db() as con:
+        row = con.execute("SELECT v FROM chain_state WHERE k='head'").fetchone()
+        prev = row[0] if row else "0" * 64
+        line = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        chain = hashlib.sha256((prev + line).encode()).hexdigest()
+        path = os.path.join(DATA_DIR, f"events-{record['received_at'][:7]}.jsonl")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"prev": prev, "chain": chain, "event": record},
+                               sort_keys=True, separators=(",", ":")) + "\n")
+        con.execute("INSERT OR REPLACE INTO chain_state(k, v) VALUES('head', ?)", (chain,))
+
+
+def s(v, n=256):
+    return None if v is None else str(v)[:n]
+
+
+def record_conn(ev, device_ip):
+    action = ev.get("action", "")
+    dev = s(ev.get("id"), 64) or ""
+    conn = int(ev.get("conn_id") or 0)
+    with db() as con:
+        cur = con.execute(
+            "SELECT id, opened_at, authorized_at FROM sessions WHERE device_id=? AND conn_id=? "
+            "AND closed_at IS NULL ORDER BY id DESC LIMIT 1", (dev, conn)).fetchone()
+        if action == "new" or cur is None:
+            con.execute(
+                "INSERT INTO sessions(device_id, conn_id, device_uuid, device_hostname, device_ip, mode,"
+                " edition, site, consent_policy, client_version, opened_at, technician_ip, session_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (dev, conn, s(ev.get("uuid")), s(ev.get("panda_hostname")), device_ip,
+                 s(ev.get("panda_mode"), 16), s(ev.get("panda_edition"), 16), s(ev.get("panda_site"), 64),
+                 1 if ev.get("panda_consent") else 0, s(ev.get("panda_version"), 32), now(),
+                 s(ev.get("ip"), 64), s(ev.get("session_id"), 64)))
+            cur = con.execute("SELECT id, opened_at, authorized_at FROM sessions WHERE rowid=last_insert_rowid()").fetchone()
+            if action == "new":
+                return None
+        sid, opened, authorized = cur
+        if action == "":
+            peer = ev.get("peer") or []
+            tech_id = s(peer[0], 64) if len(peer) > 0 else None
+            tech_name = s(peer[1], 128) if len(peer) > 1 else None
+            ctype = ev.get("type")
+            con.execute(
+                "UPDATE sessions SET authorized_at=COALESCE(authorized_at, ?), technician_id=?, technician_name=?,"
+                " conn_type=?, primary_auth=?, session_id=COALESCE(?, session_id) WHERE id=?",
+                (now(), tech_id, tech_name, CONN_TYPES.get(ctype, s(ctype)), ev.get("primary_auth"),
+                 s(ev.get("session_id"), 64), sid))
+            return sid
+        if action == "close":
+            start = dt.datetime.fromisoformat(authorized or opened)
+            end = dt.datetime.now(dt.timezone.utc)
+            con.execute("UPDATE sessions SET closed_at=?, duration_s=? WHERE id=?",
+                        (end.isoformat(timespec="seconds"), int((end - start).total_seconds()), sid))
+    return None
+
+
+def record_file(ev):
+    peer = ev.get("peer") or []
+    with db() as con:
+        con.execute(
+            "INSERT INTO file_events(at, device_id, technician_id, technician_name, direction, path, is_file, info, mode, site)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (now(), s(ev.get("id"), 64), s(peer[0], 64) if peer else None,
+             s(peer[1], 128) if len(peer) > 1 else None, ev.get("type"), s(ev.get("path"), 1024),
+             1 if ev.get("is_file") else 0, s(ev.get("info"), 4096), s(ev.get("panda_mode"), 16),
+             s(ev.get("panda_site"), 64)))
+
+
+def notify(session_id):
+    if not NOTIFY_URL:
+        return
+    with db() as con:
+        con.row_factory = sqlite3.Row
+        row = con.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+    if row is None:
+        return
+    body = {k: row[k] for k in row.keys()}
+    body["text"] = (f"Panda Remote: {row['technician_name'] or row['technician_id']} connected to "
+                    f"{row['device_hostname'] or row['device_id']} ({row['mode']}"
+                    f"{', site ' + row['site'] if row['site'] else ''})")
+
+    def send():
+        try:
+            req = urllib.request.Request(NOTIFY_URL, data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=10).read()
+        except Exception as e:  # never block auditing on notifications
+            log.warning("notify failed: %s", e)
+    threading.Thread(target=send, daemon=True).start()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "panda-audit"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        log.info("%s %s", self.client_ip(), fmt % args)
+
+    def client_ip(self):
+        peer = self.client_address[0]
+        try:
+            if ipaddress.ip_address(peer) in TRUST_PROXY:
+                xff = self.headers.get("X-Forwarded-For", "")
+                if xff:
+                    return xff.split(",")[0].strip()
+        except ValueError:
+            pass
+        return peer
+
+    def reply(self, code, body=b'{"code":0,"message":"success","data":""}', ctype="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/healthz":
+            return self.reply(200, b"ok", "text/plain")
+        self.reply(404, b"not found", "text/plain")
+
+    def do_POST(self):
+        if self.path not in ("/api/audit/conn", "/api/audit/file"):
+            return self.reply(404, b"not found", "text/plain")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > MAX_BODY:
+            return self.reply(413, b'{"error":"bad size"}')
+        raw = self.rfile.read(n)
+        try:
+            ev = json.loads(raw)
+            if not isinstance(ev, dict):
+                raise ValueError("not an object")
+        except ValueError:
+            return self.reply(400, b'{"error":"bad json"}')
+        ip = self.client_ip()
+        kind = "conn" if self.path.endswith("/conn") else "file"
+        try:
+            with _lock:
+                append_chain({"received_at": now(), "kind": kind, "device_ip": ip, "data": ev})
+                if kind == "conn":
+                    sid = record_conn(ev, ip)
+                else:
+                    record_file(ev)
+                    sid = None
+            if sid:
+                notify(sid)
+        except Exception:
+            log.exception("failed to record audit event")
+        # Forward to rustdesk-api (its admin UI shows the same events).
+        try:
+            req = urllib.request.Request(UPSTREAM + self.path, data=raw, method="POST", headers={
+                "Content-Type": "application/json", "X-Forwarded-For": ip})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return self.reply(r.status, r.read())
+        except Exception as e:
+            log.warning("forward to rustdesk-api failed: %s", e)
+            return self.reply(200)  # recorded locally; don't make clients retry forever
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    init()
+    host, port = LISTEN.rsplit(":", 1)
+    srv = ThreadingHTTPServer((host, int(port)), Handler)
+    log.info("panda-audit listening on %s, upstream %s, notify=%s", LISTEN, UPSTREAM, bool(NOTIFY_URL))
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
