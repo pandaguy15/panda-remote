@@ -89,7 +89,9 @@ ufw --force enable >/dev/null
 
 # --- 4. data dirs + stack ----------------------------------------------------------
 log "Preparing data directories"
-install -d -m 700 data data/keys data/api
+install -d -m 700 data data/keys
+# api data: readable (not writable) by panda-audit (uid/gid 65534) for unattended lookups
+install -d -m 750 -o root -g 65534 data/api
 install -d -m 700 -o 65534 -g 65534 data/audit
 install -d -m 755 data/caddy data/caddy/logs data/caddy-config
 install -d -m 755 "$REPO_DIR/portal/downloads"
@@ -119,6 +121,23 @@ if [[ ! -s "$ADMIN_FILE" ]]; then
   printf 'Panda Remote admin (rustdesk-api)\nURL:      https://%s/_admin/\nUser:     admin\nPassword: %s\n' \
     "$PANDA_DOMAIN" "$ADMIN_PW" >"$ADMIN_FILE"
 fi
+
+# --- 6b. service account for unattended enrollment (Phase 7) -----------------------
+# panda-audit writes device passwords into the site address books through the
+# rustdesk-api admin API as 'panda-svc' (its own admin account, so changing the human
+# admin password never breaks enrollment).
+if ! grep -q '^PANDA_SVC_ADMIN_PASSWORD=..' .env; then
+  set_env PANDA_SVC_ADMIN_PASSWORD "$(openssl rand -base64 36 | tr -d '/+=' | cut -c1-32)"
+fi
+SVC_PW="$(sed -n 's/^PANDA_SVC_ADMIN_PASSWORD=//p' .env)"
+ADMIN_PW="${ADMIN_PW:-$(sed -n 's/^Password: //p' "$ADMIN_FILE")}"
+docker compose up -d audit >/dev/null
+for _ in $(seq 1 20); do docker compose exec -T audit true 2>/dev/null && break; sleep 1; done
+log "Ensuring rustdesk-api service account 'panda-svc'"
+docker compose exec -T -e PANDA_SVC_ADMIN_USER=admin -e PANDA_SVC_ADMIN_PASSWORD="$ADMIN_PW" \
+  -e PANDA_SVC_TARGET_PASSWORD="$SVC_PW" -e PANDA_OPERATOR=install.sh \
+  audit python3 /app/panda_admin.py bootstrap || warn "panda-svc bootstrap failed — rerun install.sh"
+docker compose up -d audit >/dev/null   # pick up PANDA_SVC_ADMIN_PASSWORD
 
 # --- 7. restricted deploy user for CI ---------------------------------------------
 if ! id "$DEPLOY_USER" >/dev/null 2>&1; then

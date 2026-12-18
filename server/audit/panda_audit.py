@@ -14,8 +14,11 @@ For every event posted by a Panda Remote client (the machine being supported) it
      technician id/name/IP, device id/hostname/public IP, mode (attended/unattended),
      site/client tag, consent policy, connection type;
   3. forwards the original request to rustdesk-api so its admin UI keeps working;
-  4. optionally POSTs a JSON notification to NOTIFY_WEBHOOK_URL when an authorized
-     session starts (Phase 7 "notify on connect"; e.g. a Teams/Slack/n8n webhook).
+  4. optionally POSTs a JSON notification to NOTIFY_WEBHOOK_URL (or the site's own
+     webhook) when an authorized session starts ("notify on connect"; Teams/Slack/n8n).
+
+It also serves the Panda Remote Service (unattended) endpoints /api/panda/* — see
+panda_unattended.py.
 
 Standard library only. Configuration via environment:
     LISTEN=0.0.0.0:8080  UPSTREAM=http://api:21114  DATA_DIR=/data
@@ -31,6 +34,8 @@ import sqlite3
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import panda_unattended
 
 LISTEN = os.environ.get("LISTEN", "0.0.0.0:8080")
 UPSTREAM = os.environ.get("UPSTREAM", "http://api:21114").rstrip("/")
@@ -98,6 +103,9 @@ def init():
 def append_chain(record):
     """Append one event to this month's JSONL file with a running hash chain."""
     with db() as con:
+        # BEGIN IMMEDIATE: one writer across processes (server + panda-admin CLI) so two
+        # appends can never fork the chain from the same head.
+        con.execute("BEGIN IMMEDIATE")
         row = con.execute("SELECT v FROM chain_state WHERE k='head'").fetchone()
         prev = row[0] if row else "0" * 64
         line = json.dumps(record, sort_keys=True, separators=(",", ":"))
@@ -166,12 +174,14 @@ def record_file(ev):
 
 
 def notify(session_id):
-    if not NOTIFY_URL:
-        return
     with db() as con:
         con.row_factory = sqlite3.Row
         row = con.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
     if row is None:
+        return
+    enabled, site_url = UNATTENDED.notify_settings(row["site"]) if UNATTENDED else (True, None)
+    url = site_url or NOTIFY_URL
+    if not (enabled and url):
         return
     body = {k: row[k] for k in row.keys()}
     body["text"] = (f"Panda Remote: {row['technician_name'] or row['technician_id']} connected to "
@@ -180,7 +190,7 @@ def notify(session_id):
 
     def send():
         try:
-            req = urllib.request.Request(NOTIFY_URL, data=json.dumps(body).encode(),
+            req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                          headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=10).read()
         except Exception as e:  # never block auditing on notifications
@@ -213,12 +223,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def bearer(self):
+        h = self.headers.get("Authorization", "")
+        return h[7:].strip() if h[:7].lower() == "bearer " else ""
+
+    def reply_json(self, code, obj):
+        self.reply(code, json.dumps(obj).encode())
+
     def do_GET(self):
         if self.path == "/healthz":
             return self.reply(200, b"ok", "text/plain")
+        if self.path == "/api/panda/rmm/devices":
+            return self.reply_json(*UNATTENDED.rmm_devices(self.bearer()))
         self.reply(404, b"not found", "text/plain")
 
     def do_POST(self):
+        if self.path.startswith("/api/panda/"):
+            return self.panda_post()
         if self.path not in ("/api/audit/conn", "/api/audit/file"):
             return self.reply(404, b"not found", "text/plain")
         n = int(self.headers.get("Content-Length") or 0)
@@ -256,9 +277,48 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200)  # recorded locally; don't make clients retry forever
 
 
+    def panda_post(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > MAX_BODY:
+            return self.reply(413, b'{"error":"bad size"}')
+        try:
+            body = json.loads(self.rfile.read(n))
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            return self.reply(400, b'{"error":"bad json"}')
+        ip = self.client_ip()
+        route = self.path[len("/api/panda/"):]
+        try:
+            if route == "enroll":
+                res = UNATTENDED.enroll(body, ip)
+            elif route == "intent":
+                res = UNATTENDED.intent(body, self.bearer(), ip)
+            elif route == "authorize":
+                res = UNATTENDED.authorize(body, ip)
+            elif route == "unenroll":
+                res = UNATTENDED.unenroll(body, ip)
+            else:
+                res = (404, {"error": "not found"})
+        except Exception:
+            log.exception("panda %s failed", route)
+            res = (500, {"error": "server error", "allow": False})
+        self.reply_json(*res)
+
+
+def locked_chain(record):
+    with _lock:
+        append_chain(record)
+
+
+UNATTENDED = None
+
+
 def main():
+    global UNATTENDED
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     init()
+    UNATTENDED = panda_unattended.Unattended(db, UPSTREAM, locked_chain)
     host, port = LISTEN.rsplit(":", 1)
     srv = ThreadingHTTPServer((host, int(port)), Handler)
     log.info("panda-audit listening on %s, upstream %s, notify=%s", LISTEN, UPSTREAM, bool(NOTIFY_URL))

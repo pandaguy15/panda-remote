@@ -213,6 +213,8 @@ jobs:
           mkdir -p ../../../out
           cp target/release/rustdesk-portable-packer.exe "../../../out/$N-$VERSION-windows-x64.exe"
           cp target/release/rustdesk-portable-packer.exe "../../../out/$N.exe"
+      - uses: microsoft/setup-msbuild@v2
+        if: steps.gate.outputs.run == 'true' && matrix.edition == 'service'
       - name: Package MSI (service, Phase 7)
         if: steps.gate.outputs.run == 'true' && matrix.edition == 'service'
         shell: pwsh

@@ -105,9 +105,18 @@ services:
       - DATA_DIR=/data
       - TRUST_PROXY=172.31.250.0/24
       - NOTIFY_WEBHOOK_URL=${NOTIFY_WEBHOOK_URL:-}
+      # Phase 7 (Panda Remote Service / unattended)
+      - PANDA_DOMAIN=${PANDA_DOMAIN:?}
+      - RUSTDESK_API_DB=/api-data/rustdeskapi.db
+      - PANDA_SVC_ADMIN_USER=panda-svc
+      - PANDA_SVC_ADMIN_PASSWORD=${PANDA_SVC_ADMIN_PASSWORD:-}
+      - PANDA_RMM_TOKEN=${PANDA_RMM_TOKEN:-}
+      - PANDA_INTENT_TTL=${PANDA_INTENT_TTL:-120}
     volumes:
       - ./audit:/app:ro
       - ./data/audit:/data
+      # read-only lookups (users, groups, collection rules); writes go through the admin API
+      - ./data/api:/api-data:ro
     expose: ["8080"]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
