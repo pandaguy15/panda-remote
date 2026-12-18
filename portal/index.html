@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Panda Remote Support — Panda Technologies</title>
+  <meta name="description" content="Download Panda Remote Support so a Panda Technologies technician can help you.">
+  <meta name="robots" content="noindex">
+  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap brand">
+      <img src="/assets/logo.png" width="40" height="40" alt="">
+      <span><strong>Panda Remote</strong> Support</span>
+      <span class="by">by Panda Technologies</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <h1>Get help from your Panda Technologies technician</h1>
+      <p class="lead">Download and open the small Panda Remote Support program. Nothing is installed, and your technician can only connect while it is open and you have clicked <strong>Accept</strong>.</p>
+
+      <div class="download" id="download">
+        <a class="btn-primary" id="primary-dl" data-os="windows" href="/downloads/PandaRemoteSupport.exe" download>
+          <span class="btn-title" id="primary-label">Download Panda Remote for Windows</span>
+          <span class="btn-sub" id="primary-sub">Windows 10 and 11 · no install needed</span>
+        </a>
+        <p class="others" id="other-links">
+          Other systems:
+          <a href="/downloads/PandaRemoteSupport.dmg" data-os="mac">macOS</a> ·
+          <a href="/downloads/panda-remote-support-linux-x86_64.tar.gz" data-os="linux">Linux</a> ·
+          <a href="/downloads/PandaRemoteSupport.exe" data-os="windows">Windows</a>
+        </p>
+        <p class="version" id="version-line" hidden></p>
+      </div>
+    </section>
+
+    <section class="steps" aria-label="How it works">
+      <ol>
+        <li>
+          <span class="num">1</span>
+          <h2>Download</h2>
+          <p>Click the red button above. Your browser saves <em>PandaRemoteSupport</em>.</p>
+        </li>
+        <li>
+          <span class="num">2</span>
+          <h2>Open</h2>
+          <p>Open the downloaded file. If Windows shows a blue warning, click <em>More info</em> → <em>Run anyway</em>.</p>
+        </li>
+        <li>
+          <span class="num">3</span>
+          <h2>Read us your code</h2>
+          <p>Read the 9-digit <strong>session code</strong> and the <strong>one-time password</strong> to your technician, then click <strong>Accept</strong> when asked.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="trust">
+      <h2>You stay in control</h2>
+      <ul>
+        <li>Nothing is installed. Closing the program ends the session and the password stops working.</li>
+        <li>Every connection needs the password <em>and</em> your <strong>Accept</strong> click.</li>
+        <li>A red bar shows whenever a technician is connected, and <strong>Disconnect</strong> ends it instantly.</li>
+        <li>Connections are encrypted end-to-end and run only through Panda Technologies' own server. Session times are logged; screens are not recorded.</li>
+      </ul>
+    </section>
+
+    <section class="help">
+      <h2>Need help?</h2>
+      <p>Contact Panda Technologies support: <a href="https://pandatechs.com/contact-us">pandatechs.com/contact-us</a></p>
+      <!-- Support phone: uncomment and set the number.
+      <p class="phone">Call us: <a href="tel:+10000000000">(000) 000-0000</a></p>
+      -->
+    </section>
+
+    <section class="checksums" id="checksums">
+      <h2>File checksums (SHA-256)</h2>
+      <p>To verify a download, compare its SHA-256 hash with the list below
+        (Windows: <code>certutil -hashfile PandaRemoteSupport.exe SHA256</code>).
+        Full list: <a href="/downloads/SHA256SUMS.txt">SHA256SUMS.txt</a></p>
+      <table id="sum-table" hidden>
+        <thead><tr><th>File</th><th>Size</th><th>SHA-256</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <p>© Panda Technologies · <a href="https://pandatechs.com/contact-us">Contact</a> · <a href="/source.html">Source code (AGPL-3.0)</a></p>
+      <p class="small">Panda Remote is free software based on RustDesk, licensed under the GNU AGPL v3. No tracking, no cookies.</p>
+    </div>
+  </footer>
+  <script src="/app.js" defer></script>
+</body>
+</html>

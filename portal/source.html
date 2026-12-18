@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Source code &amp; license — Panda Remote</title>
+  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap brand">
+      <img src="/assets/logo.png" width="40" height="40" alt="">
+      <span><strong>Panda Remote</strong></span>
+      <a class="by" href="/">← Download</a>
+    </div>
+  </header>
+  <main class="wrap legal">
+    <h1>Source code and license</h1>
+    <p>Panda Remote (Support, Service and Technician editions) is a modified version of
+      <a href="https://github.com/rustdesk/rustdesk">RustDesk</a>, Copyright © Purslane Tech Pte. Ltd.
+      and the RustDesk contributors, with modifications Copyright © Panda Technologies.</p>
+    <p>It is free software: you can redistribute it and/or modify it under the terms of the
+      <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU Affero General Public License, version 3</a>.
+      It is distributed WITHOUT ANY WARRANTY; without even the implied warranty of
+      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.</p>
+
+    <h2>Corresponding source</h2>
+    <ul>
+      <li>Panda Technologies modifications (patch set, build scripts, server configuration):
+        <a id="src-link" href="https://github.com/pandaguy15/panda-remote">github.com/pandaguy15/panda-remote</a></li>
+      <li>Upstream base: RustDesk at the exact tag recorded in <code>client/UPSTREAM</code> of that repository.</li>
+      <li>Server components: <a href="https://github.com/rustdesk/rustdesk-server">rustdesk-server</a> (AGPL-3.0),
+        <a href="https://github.com/lejianwen/rustdesk-api">rustdesk-api</a> (MIT).</li>
+    </ul>
+    <p>Each release's source is tagged with the same version number as the download.
+      If you cannot reach the repository, contact us at
+      <a href="https://pandatechs.com/contact-us">pandatechs.com/contact-us</a> and we will provide the source.</p>
+    <p>Build-time configuration secrets (our server's public key and address) are not part of the
+      source; you can build with your own values as described in the repository README.</p>
+  </main>
+  <footer class="foot"><div class="wrap"><p>© Panda Technologies</p></div></footer>
+</body>
+</html>
