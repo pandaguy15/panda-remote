@@ -1,0 +1,80 @@
+/* Panda Remote portal — white background, red #DD3333 accents. No web fonts, no trackers. */
+:root {
+  --red: #dd3333;
+  --red-dark: #b82828;
+  --red-soft: #fdecec;
+  --ink: #1f2328;
+  --muted: #5f6670;
+  --line: #e5e7eb;
+  --bg: #ffffff;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+a { color: var(--red); }
+a:hover { color: var(--red-dark); }
+.wrap { max-width: 920px; margin: 0 auto; padding: 0 20px; }
+
+.top { border-top: 4px solid var(--red); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 12px; height: 64px; font-size: 18px; }
+.brand img { border-radius: 9px; }
+.brand .by { margin-left: auto; color: var(--muted); font-size: 14px; }
+
+.hero { text-align: center; padding: 48px 0 28px; }
+.hero h1 { font-size: clamp(26px, 4vw, 38px); line-height: 1.2; margin: 0 0 14px; }
+.lead { color: var(--muted); max-width: 640px; margin: 0 auto 28px; font-size: 17px; }
+
+.btn-primary {
+  display: inline-flex; flex-direction: column; align-items: center;
+  background: var(--red); color: #fff; text-decoration: none;
+  padding: 18px 40px; border-radius: 12px;
+  box-shadow: 0 6px 18px rgba(221, 51, 51, .28);
+  transition: background .15s, transform .15s;
+}
+.btn-primary:hover, .btn-primary:focus-visible { background: var(--red-dark); color: #fff; transform: translateY(-1px); }
+.btn-primary:focus-visible { outline: 3px solid #1f2328; outline-offset: 3px; }
+.btn-title { font-size: 22px; font-weight: 700; }
+.btn-sub { font-size: 14px; opacity: .9; margin-top: 2px; }
+.others { color: var(--muted); font-size: 15px; margin: 16px 0 0; }
+.others a.current { font-weight: 700; }
+.version { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+
+.steps ol { list-style: none; padding: 0; margin: 24px 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.steps li { border: 1px solid var(--line); border-radius: 12px; padding: 22px 20px; position: relative; }
+.steps .num {
+  display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  background: var(--red); color: #fff; font-weight: 700;
+}
+.steps h2 { font-size: 19px; margin: 10px 0 6px; }
+.steps p { margin: 0; color: var(--muted); font-size: 15px; }
+
+.trust, .help, .checksums { border-top: 1px solid var(--line); padding: 22px 0; }
+.trust h2, .help h2, .checksums h2 { font-size: 19px; margin: 0 0 10px; }
+.trust ul { margin: 0; padding-left: 20px; color: var(--muted); }
+.trust li { margin: 4px 0; }
+.trust li::marker { color: var(--red); }
+.checksums p { color: var(--muted); font-size: 14px; }
+code { background: #f6f7f8; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.hash { font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; }
+
+.foot { border-top: 1px solid var(--line); margin-top: 20px; padding: 18px 0 30px; color: var(--muted); font-size: 14px; }
+.foot p { margin: 4px 0; }
+.small { font-size: 12px; }
+
+.legal h1 { font-size: 28px; margin: 32px 0 12px; }
+.legal h2 { font-size: 19px; margin: 24px 0 8px; }
+.legal p, .legal li { color: var(--ink); }
+
+@media (max-width: 720px) {
+  .steps ol { grid-template-columns: 1fr; }
+  .brand .by { display: none; }
+  .btn-primary { padding: 16px 24px; }
+}
+@media (prefers-reduced-motion: reduce) { .btn-primary { transition: none; } }
