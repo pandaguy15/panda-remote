@@ -2,7 +2,8 @@
 #
 #   hbbs   RustDesk ID/rendezvous server   21115/tcp 21116/tcp+udp 21118/tcp
 #   hbbr   RustDesk relay server            21117/tcp 21119/tcp
-#   api    rustdesk-api (audit log, technician accounts, address book) — internal only
+#   api    rustdesk-api (technician accounts, address book, admin UI) — internal only
+#   audit  panda-audit (mode-aware session log, hash-chained) — internal only
 #   caddy  HTTPS (auto TLS): download portal + /api reverse proxy       80/tcp 443/tcp+udp
 #
 # All configuration comes from .env (copy .env.example). Persistent state lives
@@ -91,6 +92,32 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  audit:
+    # panda-audit: mode-aware session log in front of rustdesk-api's audit endpoints
+    image: python:${PYTHON_IMAGE_VERSION:-3.12-alpine}
+    container_name: panda-audit
+    command: ["python3", "-u", "/app/panda_audit.py"]
+    user: "65534:65534"
+    read_only: true
+    environment:
+      - TZ=${TZ:-America/Chicago}
+      - UPSTREAM=http://api:21114
+      - DATA_DIR=/data
+      - TRUST_PROXY=172.31.250.0/24
+      - NOTIFY_WEBHOOK_URL=${NOTIFY_WEBHOOK_URL:-}
+    volumes:
+      - ./audit:/app:ro
+      - ./data/audit:/data
+    expose: ["8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+    networks: [panda]
+    depends_on: [api]
+    restart: unless-stopped
+    logging: *logging
+
   caddy:
     image: caddy:${CADDY_VERSION:-2.10-alpine}
     container_name: panda-caddy
@@ -109,6 +136,6 @@ services:
       - "443:443/tcp"
       - "443:443/udp"
     networks: [panda]
-    depends_on: [api]
+    depends_on: [api, audit]
     restart: unless-stopped
     logging: *logging
