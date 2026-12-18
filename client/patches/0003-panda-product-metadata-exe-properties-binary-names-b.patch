@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Panda Remote Build <build@panda-remote.invalid>
+Date: Fri, 18 Dec 2026 16:43:35 -0500
+Subject: [PATCH] panda: product metadata (exe properties, binary names, bundle
+ ids)
+
+
+diff --git a/Cargo.toml b/Cargo.toml
+index b517ee8..3a943b1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -259,10 +259,11 @@ webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d
+ webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }
+ 
+ [package.metadata.winres]
+-LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
+-ProductName = "RustDesk"
+-FileDescription = "RustDesk Remote Desktop"
+-OriginalFilename = "rustdesk.exe"
++LegalCopyright = "Copyright © 2026 Panda Technologies. Licensed under AGPL-3.0."
++CompanyName = "Panda Technologies"
++ProductName = "Panda Remote"
++FileDescription = "Panda Remote"
++OriginalFilename = "PandaRemote.exe"
+ 
+ [target.'cfg(target_os="windows")'.build-dependencies]
+ winres = "0.1"
+diff --git a/flutter/linux/CMakeLists.txt b/flutter/linux/CMakeLists.txt
+index 56a8dbb..0885a81 100644
+--- a/flutter/linux/CMakeLists.txt
++++ b/flutter/linux/CMakeLists.txt
+@@ -4,10 +4,10 @@ project(runner LANGUAGES C CXX)
+ 
+ # The name of the executable created for the application. Change this to change
+ # the on-disk name of your application.
+-set(BINARY_NAME "rustdesk")
++set(BINARY_NAME "panda-remote")
+ # The unique GTK application identifier for this application. See:
+ # https://wiki.gnome.org/HowDoI/ChooseApplicationID
+-set(APPLICATION_ID "com.carriez.flutter_hbb")
++set(APPLICATION_ID "com.pandatechs.remote")
+ 
+ # Explicitly opt into modern CMake behaviors to avoid warnings with recent
+ # versions of CMake.
+diff --git a/flutter/macos/Runner/Configs/AppInfo.xcconfig b/flutter/macos/Runner/Configs/AppInfo.xcconfig
+index 4c6b155..dba78e4 100644
+--- a/flutter/macos/Runner/Configs/AppInfo.xcconfig
++++ b/flutter/macos/Runner/Configs/AppInfo.xcconfig
+@@ -5,10 +5,10 @@
+ // 'flutter create' template.
+ 
+ // The application's name. By default this is also the title of the Flutter window.
+-PRODUCT_NAME = RustDesk
++PRODUCT_NAME = Panda Remote
+ 
+ // The application's bundle identifier
+-PRODUCT_BUNDLE_IDENTIFIER = com.carriez.flutterHbb
++PRODUCT_BUNDLE_IDENTIFIER = com.pandatechs.remote
+ 
+ // The copyright displayed in application information
+-PRODUCT_COPYRIGHT = Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved.
++PRODUCT_COPYRIGHT = Copyright © 2026 Panda Technologies. Licensed under AGPL-3.0.
+diff --git a/flutter/windows/CMakeLists.txt b/flutter/windows/CMakeLists.txt
+index 926941b..84ef349 100644
+--- a/flutter/windows/CMakeLists.txt
++++ b/flutter/windows/CMakeLists.txt
+@@ -4,7 +4,7 @@ project(rustdesk LANGUAGES CXX)
+ 
+ # The name of the executable created for the application. Change this to change
+ # the on-disk name of your application.
+-set(BINARY_NAME "rustdesk")
++set(BINARY_NAME "PandaRemote")
+ 
+ # Explicitly opt into modern CMake behaviors to avoid warnings with recent
+ # versions of CMake.
+diff --git a/flutter/windows/runner/Runner.rc b/flutter/windows/runner/Runner.rc
+index 88d1854..776a42b 100644
+--- a/flutter/windows/runner/Runner.rc
++++ b/flutter/windows/runner/Runner.rc
+@@ -89,13 +89,13 @@ BEGIN
+     BEGIN
+         BLOCK "040904e4"
+         BEGIN
+-            VALUE "CompanyName", "Purslane Tech Pte. Ltd." "\0"
+-            VALUE "FileDescription", "RustDesk Remote Desktop" "\0"
++            VALUE "CompanyName", "Panda Technologies" "\0"
++            VALUE "FileDescription", "Panda Remote" "\0"
+             VALUE "FileVersion", VERSION_AS_STRING "\0"
+-            VALUE "InternalName", "rustdesk" "\0"
+-            VALUE "LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved." "\0"
+-            VALUE "OriginalFilename", "rustdesk.exe" "\0"
+-            VALUE "ProductName", "RustDesk" "\0"
++            VALUE "InternalName", "PandaRemote" "\0"
++            VALUE "LegalCopyright", "Copyright © 2026 Panda Technologies. Licensed under AGPL-3.0." "\0"
++            VALUE "OriginalFilename", "PandaRemote.exe" "\0"
++            VALUE "ProductName", "Panda Remote" "\0"
+             VALUE "ProductVersion", VERSION_AS_STRING "\0"
+         END
+     END
+diff --git a/flutter/windows/runner/main.cpp b/flutter/windows/runner/main.cpp
+index 4ac6b99..06a4f5e 100644
+--- a/flutter/windows/runner/main.cpp
++++ b/flutter/windows/runner/main.cpp
+@@ -84,7 +84,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
+         command_line_arguments.end());
+   }
+ 
+-  std::wstring app_name = L"RustDesk";
++  std::wstring app_name = L"PandaRemote";
+   FUNC_RUSTDESK_GET_APP_NAME get_rustdesk_app_name = (FUNC_RUSTDESK_GET_APP_NAME)GetProcAddress(hInstance, "get_rustdesk_app_name");
+   if (get_rustdesk_app_name) {
+     wchar_t app_name_buffer[512] = {0};
+diff --git a/libs/portable/Cargo.toml b/libs/portable/Cargo.toml
+index 0127e0d..f44776c 100644
+--- a/libs/portable/Cargo.toml
++++ b/libs/portable/Cargo.toml
+@@ -27,10 +27,11 @@ windows = { version = "0.61", features = [
+ native-windows-gui = {version = "1.0", default-features = false, features = ["animation-timer", "image-decoder"]}
+ 
+ [package.metadata.winres]
+-LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
+-ProductName = "RustDesk"
+-OriginalFilename = "rustdesk.exe"
+-FileDescription = "RustDesk Remote Desktop"
++LegalCopyright = "Copyright © 2026 Panda Technologies. Licensed under AGPL-3.0."
++CompanyName = "Panda Technologies"
++ProductName = "Panda Remote"
++OriginalFilename = "PandaRemote.exe"
++FileDescription = "Panda Remote"
+ #ProductVersion = ""
+ 
+ [target.'cfg(target_os="windows")'.build-dependencies]

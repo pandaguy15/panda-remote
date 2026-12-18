@@ -1,0 +1,5 @@
+# Pinned upstream RustDesk release the Panda patch set applies to.
+# To move to a new release see docs/upstream-updates.md.
+RUSTDESK_REPO=https://github.com/rustdesk/rustdesk.git
+RUSTDESK_TAG=1.5.5
+RUSTDESK_COMMIT=c8fcee54fa301850cbe22190e0c2dc38ba4f67bf
