@@ -3,6 +3,7 @@
 #   /                 static download portal (../portal)
 #   /downloads/*      client binaries + SHA256SUMS + manifest.json (published by CI)
 #   /api/audit/*      panda-audit (session log; forwards to rustdesk-api)
+#   /api/panda/*      panda-audit (unattended enrollment / authorization, RMM hook)
 #   /api/*            rustdesk-api (technician login, address book, device sysinfo)
 #   /_admin, /api/admin/*   rustdesk-api admin UI — restricted to ADMIN_ALLOW_CIDRS
 #
@@ -44,6 +45,9 @@
 
 	# --- client audit events -> panda-audit (records, then forwards to rustdesk-api)
 	handle /api/audit/* {
+		reverse_proxy audit:8080
+	}
+	handle /api/panda/* {
 		reverse_proxy audit:8080
 	}
 

@@ -9,7 +9,7 @@
 #   ./scripts/audit-report.sh --all                   include never-authorized attempts
 #
 # Columns: start, end, duration, mode (attended/unattended), site, device ID,
-# device hostname, technician ID/name/IP, connection type, consent policy.
+# device hostname, technician ID/name/login/IP, connection type, consent policy.
 # Times shown in the server's local time zone (TZ in .env).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
     --json) FMT=json; shift;;
     --device) WHERE_X+=" AND device_id = $(q "$2")"; shift 2;;
     --site) WHERE_X+=" AND site = $(q "$2")"; shift 2;;
-    --tech) WHERE_X+=" AND (technician_name = $(q "$2") OR technician_id = $(q "$2"))"; shift 2;;
+    --tech) WHERE_X+=" AND (technician_name = $(q "$2") OR technician_id = $(q "$2") OR technician_login = $(q "$2"))"; shift 2;;
     --all) ALL=1; shift;;
     -h|--help) sed -n '2,15p' "$0"; exit 0;;
     *) echo "unknown arg $1" >&2; exit 1;;
@@ -45,6 +45,7 @@ SELECT
   COALESCE(device_hostname, '') AS hostname,
   COALESCE(technician_id, '')   AS tech_id,
   COALESCE(technician_name, '') AS technician,
+  COALESCE(technician_login, '') AS tech_login,
   COALESCE(technician_ip, '')   AS tech_ip,
   COALESCE(conn_type, CASE WHEN authorized_at IS NULL THEN 'not authorized' END) AS kind,
   CASE consent_policy WHEN 1 THEN 'accept required' ELSE 'silent' END AS consent

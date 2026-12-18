@@ -16,8 +16,11 @@
 //!   support     "Panda Remote Support"  attended, run-once, one-time password AND an
 //!               Accept click for every connection. The public download.
 //!   service     "Panda Remote Service"  unattended, installed as a service on managed
-//!               client machines. Policy (site tag, consent, banner) comes from the
-//!               policy file the installer writes (see `policy_path`).
+//!               client machines (Phase 7). Enrolls itself with the server on first
+//!               start; every connection needs the device password from the site's
+//!               address book AND a server-side authorization tied to a logged-in
+//!               technician. Per-client policy (consent / banner / notify) comes from
+//!               the server and is cached in `policy_path()`.
 //!   technician  "Panda Remote Technician" outgoing only, address book / login visible.
 
 use base::config::keys;
@@ -88,9 +91,11 @@ pub fn mode() -> &'static str {
 // Unattended (service edition) policy, written by the installer.
 // ---------------------------------------------------------------------------
 
-/// Per-device policy for the service edition. Written by the MSI / install script
-/// (Phase 7); absent fields fall back to the safe defaults below.
-#[derive(Debug, Clone, serde_derive::Deserialize)]
+/// Per-client policy for the service edition. Owned by the server (panda-admin site
+/// set ...), cached here after enrollment / every authorization; absent fields fall
+/// back to the safe defaults below. Consent is re-read from the server on every
+/// connection; banner applies from the next service start.
+#[derive(Debug, Clone, serde_derive::Deserialize, serde_derive::Serialize)]
 #[serde(default)]
 pub struct Policy {
     /// Client/site tag, e.g. "acme-isd". Used to group devices per client.
@@ -99,7 +104,7 @@ pub struct Policy {
     pub consent: bool,
     /// Keep the "session active" window visible during sessions (default ON).
     pub banner: bool,
-    /// Show a desktop notification when a session starts (default ON).
+    /// Server-side notify-on-connect (webhook) for this client (default ON).
     pub notify: bool,
 }
 
@@ -208,12 +213,17 @@ pub fn apply() -> bool {
             o.insert(keys::OPTION_AUTO_DISCONNECT_TIMEOUT, "30".to_owned()); // idle minutes
         }
         Edition::Service => {
-            // Long random per-device password set at install (Phase 7); no OTP.
+            // Long random per-device password generated at enrollment; no OTP.
             o.insert(keys::OPTION_VERIFICATION_METHOD, "use-permanent-password".to_owned());
+            // Every login goes through panda_gate() (connection.rs), which decides
+            // consent per connection from the server's answer. approve-mode only
+            // matters for upstream's "hide connection window" rule below.
+            let hide = !pol.consent && !pol.banner;
             o.insert(
                 keys::OPTION_APPROVE_MODE,
-                if pol.consent { "both" } else { "password" }.to_owned(),
+                if hide { "password" } else { "both" }.to_owned(),
             );
+            o.insert("allow-hide-cm", bool_yn(hide));
         }
         Edition::Technician | Edition::None => {}
     }
@@ -316,21 +326,20 @@ fn bool_yn(b: bool) -> String {
 // Consent gate (src/server/connection.rs hooks).
 // ---------------------------------------------------------------------------
 
-/// True when an incoming connection needs BOTH a valid password AND an Accept
-/// click from the person at the machine. Upstream only offers password OR click.
-///   support: always.
-///   service: when the device policy says consent (default ON).
+/// True when incoming logins go through the Panda gate (connection.rs
+/// `panda_password_then_click`) instead of upstream's approve-mode logic:
+///   support: password AND Accept click, always.
+///   service: password, then server authorization (logged-in technician, device not
+///            revoked), then an Accept click when the client's policy requires consent.
+/// Upstream only offers password OR click.
 pub fn require_password_and_click() -> bool {
-    match edition() {
-        Edition::Support => true,
-        Edition::Service => policy().consent,
-        _ => false,
-    }
+    matches!(edition(), Edition::Support | Edition::Service)
 }
 
 /// Whether an Accept click from the connection manager may authorize this
-/// connection. In Panda mode a click only counts after the password was verified,
-/// so a stranger cannot get in by having the customer click Accept.
+/// connection. In Panda mode a click only counts after the password was verified
+/// (and, for the service edition, the server authorized the technician), so a
+/// stranger cannot get in by having the customer click Accept.
 pub fn allow_click_authorize(password_ok: bool) -> bool {
     !require_password_and_click() || password_ok
 }
@@ -356,6 +365,313 @@ pub fn decorate_audit(v: &mut serde_json::Value) {
         v["panda_consent"] = serde_json::json!(require_password_and_click());
     }
     v["panda_hostname"] = serde_json::json!(crate::common::hostname());
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7: Panda Remote Service (unattended).
+// ---------------------------------------------------------------------------
+//
+//   install (MSI, SITE= ENROLL_TOKEN=)  ->  HKLM\SOFTWARE\PandaRemote\Enroll
+//   service first start  ->  random 32-char password set locally (hashed at rest),
+//                            POST /api/panda/enroll  -> password stored ONLY in the
+//                            site's shared address book; device_token kept here.
+//   technician connects  ->  Technician app POSTs /api/panda/intent with its login
+//   device login         ->  password ok  ->  POST /api/panda/authorize (device token,
+//                            technician RustDesk ID)  ->  allow/deny + consent.
+//   Server unreachable   ->  DENY (fail closed).
+
+const DEVICE_TOKEN_KEY: &str = "panda-device-token";
+const DEVICE_PASSWORD_LEN: usize = 32;
+
+/// Result of the server-side check for one unattended login.
+pub struct Authorization {
+    pub allow: bool,
+    pub consent: bool,
+    pub reason: String,
+    pub technician: String,
+}
+
+fn api_url(path: &str) -> String {
+    let base = if API_SERVER.is_empty() {
+        Config::get_option(keys::OPTION_API_SERVER)
+    } else {
+        API_SERVER.to_owned()
+    };
+    format!("{}{}", base.trim_end_matches('/'), path)
+}
+
+async fn post_json(path: &str, body: serde_json::Value, header: &str) -> Option<serde_json::Value> {
+    let fut = crate::common::post_request(api_url(path), body.to_string(), header);
+    match hbb_common::tokio::time::timeout(std::time::Duration::from_secs(10), fut).await {
+        Ok(Ok(text)) => match serde_json::from_str(&text) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                let brief: String = text.chars().take(160).collect();
+                log::warn!("Panda: POST {} returned non-JSON: {}", path, brief);
+                None
+            }
+        },
+        Ok(Err(e)) => {
+            log::warn!("Panda: POST {} failed: {}", path, e);
+            None
+        }
+        Err(_) => {
+            log::warn!("Panda: POST {} timed out", path);
+            None
+        }
+    }
+}
+
+/// Sign-in token handed to the rendezvous server when a session starts.
+///
+/// Upstream sends the technician's access token in the hole-punch request (it is read by
+/// RustDesk Server Pro) and, whenever a token is present, insists on a key exchange that the
+/// server has to start. The open-source hbbs we run never starts one and ignores the token,
+/// so a signed-in technician would time out on every connection ("Failed to secure tcp:
+/// deadline has elapsed"). We therefore never give the token to hbbs: technician identity
+/// reaches the device through `/api/panda/intent` over HTTPS instead.
+pub fn rendezvous_token() -> String {
+    String::new()
+}
+
+/// Device side, called from the Panda gate after the password matched.
+pub async fn authorize_unattended(peer_id: &str, peer_name: &str) -> Authorization {
+    let deny = |reason: &str| Authorization {
+        allow: false,
+        consent: true,
+        reason: reason.to_owned(),
+        technician: String::new(),
+    };
+    let token = Config::get_option(DEVICE_TOKEN_KEY);
+    if token.is_empty() {
+        return deny("This computer is not enrolled with Panda Technologies yet");
+    }
+    let body = serde_json::json!({
+        "device_id": Config::get_id(),
+        "device_token": token,
+        "peer_id": peer_id,
+        "peer_name": peer_name,
+    });
+    let Some(v) = post_json("/api/panda/authorize", body, "").await else {
+        return deny("Panda Remote server unreachable; unattended access refused");
+    };
+    let allow = v["allow"].as_bool().unwrap_or(false);
+    if allow {
+        // Refresh the cached policy (banner etc. apply from the next start).
+        let pol = Policy {
+            site: v["site"].as_str().unwrap_or_default().to_owned(),
+            consent: v["consent"].as_bool().unwrap_or(true),
+            banner: v["banner"].as_bool().unwrap_or(true),
+            notify: v["notify"].as_bool().unwrap_or(true),
+        };
+        save_policy(&pol);
+    }
+    Authorization {
+        allow,
+        // Missing field = consent required (fail safe).
+        consent: v["consent"].as_bool().unwrap_or(true),
+        reason: v["reason"].as_str().unwrap_or("denied").to_owned(),
+        technician: v["technician"].as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+/// Technician side, called right before connecting (src/client/io_loop.rs hook).
+/// Registers a short-lived, single-use "intent" bound to this technician's login
+/// token and RustDesk ID. Harmless for attended (Support) targets.
+pub async fn technician_intent(target_id: &str) {
+    if edition() != Edition::Technician {
+        return;
+    }
+    let token = hbb_common::config::LocalConfig::get_option("access_token");
+    if token.is_empty() {
+        log::info!("Panda: not signed in; unattended devices will refuse this connection");
+        return;
+    }
+    let body = serde_json::json!({ "device_id": target_id, "tech_rustdesk_id": Config::get_id() });
+    match post_json("/api/panda/intent", body, &format!("Authorization: Bearer {}", token)).await {
+        Some(v) if v.get("error").is_some() => {
+            log::warn!("Panda: intent for {} refused: {}", target_id, v["error"])
+        }
+        Some(_) => {}
+        None => log::warn!("Panda: could not register intent for {}", target_id),
+    }
+}
+
+fn save_policy(p: &Policy) {
+    let path = policy_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(s) = serde_json::to_string_pretty(p) {
+        if let Err(e) = std::fs::write(&path, s) {
+            log::warn!("Panda: cannot write policy {:?}: {}", path, e);
+        }
+    }
+}
+
+/// Enrollment data left by the installer: (site, token).
+fn read_enrollment() -> Option<(String, String)> {
+    #[cfg(windows)]
+    {
+        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+        let k = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey("SOFTWARE\\PandaRemote\\Enroll")
+            .ok()?;
+        let site: String = k.get_value("Site").ok()?;
+        let token: String = k.get_value("Token").ok()?;
+        return (!site.is_empty() && !token.is_empty()).then_some((site, token));
+    }
+    #[cfg(not(windows))]
+    {
+        let path = policy_path().with_file_name("enroll.json");
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let site = v["site"].as_str()?.to_owned();
+        let token = v["token"].as_str()?.to_owned();
+        (!site.is_empty() && !token.is_empty()).then_some((site, token))
+    }
+}
+
+fn clear_enrollment_token() {
+    #[cfg(windows)]
+    {
+        use winreg::{enums::*, RegKey};
+        if let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags("SOFTWARE\\PandaRemote\\Enroll", KEY_SET_VALUE)
+        {
+            let _ = k.delete_value("Token");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::fs::remove_file(policy_path().with_file_name("enroll.json"));
+    }
+}
+
+fn random_password() -> String {
+    use hbb_common::rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
+    OsRng
+        .sample_iter(&Alphanumeric)
+        .take(DEVICE_PASSWORD_LEN)
+        .map(char::from)
+        .collect()
+}
+
+/// The UI lock forbids changing the permanent password; enrollment is the one
+/// place allowed to, so lift the lock for this call only.
+fn set_device_password(pw: &str) -> bool {
+    let k = keys::OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD;
+    let prev = config::BUILTIN_SETTINGS.write().unwrap().remove(k);
+    let ok = Config::set_permanent_password(pw);
+    if let Some(v) = prev {
+        config::BUILTIN_SETTINGS.write().unwrap().insert(k.to_owned(), v);
+    }
+    ok
+}
+
+async fn enroll_once() -> Result<bool, String> {
+    if !Config::get_option(DEVICE_TOKEN_KEY).is_empty() {
+        return Ok(true);
+    }
+    let Some((site, token)) = read_enrollment() else {
+        return Err("no enrollment data (install with SITE= and ENROLL_TOKEN=)".into());
+    };
+    let id = Config::get_id();
+    if id.is_empty() {
+        return Err("RustDesk ID not assigned yet".into());
+    }
+    let pw = random_password();
+    if !set_device_password(&pw) {
+        return Err("could not set device password".into());
+    }
+    let body = serde_json::json!({
+        "enroll_token": token, "site": site, "id": id, "password": pw,
+        "hostname": crate::common::hostname(), "platform": std::env::consts::OS,
+        "version": crate::VERSION, "uuid": crate::encode64(hbb_common::get_uuid()),
+    });
+    let v = post_json("/api/panda/enroll", body, "")
+        .await
+        .ok_or("server unreachable")?;
+    let Some(dt) = v["device_token"].as_str() else {
+        // Unknown password now; the next attempt generates a new one.
+        return Err(format!("enrollment refused: {}", v["error"]));
+    };
+    Config::set_option(DEVICE_TOKEN_KEY.to_owned(), dt.to_owned());
+    clear_enrollment_token();
+    let p = &v["policy"];
+    save_policy(&Policy {
+        site: p["site"].as_str().unwrap_or(&site).to_owned(),
+        consent: p["consent"].as_bool().unwrap_or(true),
+        banner: p["banner"].as_bool().unwrap_or(true),
+        notify: p["notify"].as_bool().unwrap_or(true),
+    });
+    log::info!("Panda: enrolled {} for site {}", id, site);
+    Ok(true)
+}
+
+/// Hook from `server::start_server(is_server = true)`: the root/SYSTEM server
+/// process of an installed Service edition enrolls in the background.
+pub fn on_server_start() {
+    if edition() != Edition::Service {
+        return;
+    }
+    std::thread::spawn(|| {
+        let rt = match hbb_common::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => return log::error!("Panda: enrollment runtime: {}", e),
+        };
+        let mut delay = 15;
+        loop {
+            match rt.block_on(enroll_once()) {
+                Ok(_) => return,
+                Err(e) => log::warn!("Panda: enrollment pending: {}", e),
+            }
+            std::thread::sleep(std::time::Duration::from_secs(delay));
+            delay = (delay * 2).min(900);
+        }
+    });
+}
+
+/// Panda command-line verbs, handled before upstream's (core_main.rs hook).
+/// Returns Some(exit code) when handled.
+///   --panda-unenroll   (MSI uninstall, elevated) tell the server to revoke this device
+///   --panda-status     print edition / enrollment state
+pub fn handle_cli() -> Option<i32> {
+    let arg = std::env::args().nth(1)?;
+    match arg.as_str() {
+        "--panda-status" if is_panda() => {
+            println!(
+                "edition={} mode={} id={} enrolled={} site={}",
+                EDITION,
+                mode(),
+                Config::get_id(),
+                !Config::get_option(DEVICE_TOKEN_KEY).is_empty(),
+                policy().site
+            );
+            Some(0)
+        }
+        "--panda-unenroll" if edition() == Edition::Service => {
+            let token = Config::get_option(DEVICE_TOKEN_KEY);
+            if token.is_empty() {
+                return Some(0);
+            }
+            let body = serde_json::json!({ "device_id": Config::get_id(), "device_token": token });
+            let ok = hbb_common::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|rt| rt.block_on(post_json("/api/panda/unenroll", body, "")))
+                .is_some();
+            Config::set_option(DEVICE_TOKEN_KEY.to_owned(), String::new());
+            let _ = set_device_password(&random_password()); // forget the shared one
+            let _ = std::fs::remove_file(policy_path());
+            println!("unenroll {}", if ok { "ok" } else { "failed (revoke in panda-admin)" });
+            Some(0)
+        }
+        _ => None,
+    }
 }
 
 #[allow(dead_code)]

@@ -13,9 +13,14 @@ For every event posted by a Panda Remote client (the machine being supported) it
   2. maintains a `sessions` table (SQLite, data/audit/audit.db): start, end, duration,
      technician id/name/IP, device id/hostname/public IP, mode (attended/unattended),
      site/client tag, consent policy, connection type;
-  3. forwards the original request to rustdesk-api so its admin UI keeps working;
-  4. optionally POSTs a JSON notification to NOTIFY_WEBHOOK_URL when an authorized
-     session starts (Phase 7 "notify on connect"; e.g. a Teams/Slack/n8n webhook).
+  3. forwards the original request to rustdesk-api (in the background) so its admin
+     UI keeps working; answers the client with an EMPTY 200 (RustDesk 1.5.x treats
+     anything else as a failure and retries) and drops retries by their nonce;
+  4. optionally POSTs a JSON notification to NOTIFY_WEBHOOK_URL (or the site's own
+     webhook) when an authorized session starts ("notify on connect"; Teams/Slack/n8n).
+
+It also serves the Panda Remote Service (unattended) endpoints /api/panda/* — see
+panda_unattended.py.
 
 Standard library only. Configuration via environment:
     LISTEN=0.0.0.0:8080  UPSTREAM=http://api:21114  DATA_DIR=/data
@@ -31,6 +36,8 @@ import sqlite3
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import panda_unattended
 
 LISTEN = os.environ.get("LISTEN", "0.0.0.0:8080")
 UPSTREAM = os.environ.get("UPSTREAM", "http://api:21114").rstrip("/")
@@ -66,7 +73,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   technician_ip   TEXT,
   conn_type       TEXT,
   primary_auth    INTEGER,                -- RustDesk ConnAuditPrimaryAuth code
-  session_id      TEXT
+  session_id      TEXT,
+  technician_login TEXT                   -- rustdesk-api account (unattended: from server authorization)
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_device ON sessions(device_id, conn_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_opened ON sessions(opened_at);
@@ -76,6 +84,7 @@ CREATE TABLE IF NOT EXISTS file_events (
   is_file INTEGER, info TEXT, mode TEXT, site TEXT
 );
 CREATE TABLE IF NOT EXISTS chain_state (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS seen_nonces (nonce TEXT PRIMARY KEY, at REAL NOT NULL);  -- client retry dedupe
 """
 
 
@@ -93,11 +102,17 @@ def init():
     os.makedirs(DATA_DIR, exist_ok=True)
     with db() as con:
         con.executescript(SCHEMA)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
+        if "technician_login" not in cols:  # databases created before Phase 7
+            con.execute("ALTER TABLE sessions ADD COLUMN technician_login TEXT")
 
 
 def append_chain(record):
     """Append one event to this month's JSONL file with a running hash chain."""
     with db() as con:
+        # BEGIN IMMEDIATE: one writer across processes (server + panda-admin CLI) so two
+        # appends can never fork the chain from the same head.
+        con.execute("BEGIN IMMEDIATE")
         row = con.execute("SELECT v FROM chain_state WHERE k='head'").fetchone()
         prev = row[0] if row else "0" * 64
         line = json.dumps(record, sort_keys=True, separators=(",", ":"))
@@ -117,6 +132,11 @@ def record_conn(ev, device_ip):
     action = ev.get("action", "")
     dev = s(ev.get("id"), 64) or ""
     conn = int(ev.get("conn_id") or 0)
+    site = s(ev.get("panda_site"), 64)
+    if not site and UNATTENDED and ev.get("panda_mode") == "unattended":
+        # Refused logins carry no site from the client; take it from enrollment so
+        # denied attempts are attributed to the right client in reports.
+        site = UNATTENDED.device_site(dev)
     with db() as con:
         cur = con.execute(
             "SELECT id, opened_at, authorized_at FROM sessions WHERE device_id=? AND conn_id=? "
@@ -127,7 +147,7 @@ def record_conn(ev, device_ip):
                 " edition, site, consent_policy, client_version, opened_at, technician_ip, session_id)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (dev, conn, s(ev.get("uuid")), s(ev.get("panda_hostname")), device_ip,
-                 s(ev.get("panda_mode"), 16), s(ev.get("panda_edition"), 16), s(ev.get("panda_site"), 64),
+                 s(ev.get("panda_mode"), 16), s(ev.get("panda_edition"), 16), site,
                  1 if ev.get("panda_consent") else 0, s(ev.get("panda_version"), 32), now(),
                  s(ev.get("ip"), 64), s(ev.get("session_id"), 64)))
             cur = con.execute("SELECT id, opened_at, authorized_at FROM sessions WHERE rowid=last_insert_rowid()").fetchone()
@@ -139,11 +159,21 @@ def record_conn(ev, device_ip):
             tech_id = s(peer[0], 64) if len(peer) > 0 else None
             tech_name = s(peer[1], 128) if len(peer) > 1 else None
             ctype = ev.get("type")
+            login = None
+            if tech_id:  # unattended: the server authorization names the technician's account
+                try:
+                    r = con.execute("SELECT tech_user FROM intents WHERE device_id=? AND tech_rd_id=? AND "
+                                    "used_at >= ? ORDER BY used_at DESC LIMIT 1",
+                                    (dev, tech_id, dt.datetime.now().timestamp() - 600)).fetchone()
+                    login = r[0] if r else None
+                except sqlite3.OperationalError:
+                    pass
             con.execute(
                 "UPDATE sessions SET authorized_at=COALESCE(authorized_at, ?), technician_id=?, technician_name=?,"
-                " conn_type=?, primary_auth=?, session_id=COALESCE(?, session_id) WHERE id=?",
+                " conn_type=?, primary_auth=?, session_id=COALESCE(?, session_id),"
+                " technician_login=COALESCE(?, technician_login) WHERE id=?",
                 (now(), tech_id, tech_name, CONN_TYPES.get(ctype, s(ctype)), ev.get("primary_auth"),
-                 s(ev.get("session_id"), 64), sid))
+                 s(ev.get("session_id"), 64), login, sid))
             return sid
         if action == "close":
             start = dt.datetime.fromisoformat(authorized or opened)
@@ -166,12 +196,14 @@ def record_file(ev):
 
 
 def notify(session_id):
-    if not NOTIFY_URL:
-        return
     with db() as con:
         con.row_factory = sqlite3.Row
         row = con.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
     if row is None:
+        return
+    enabled, site_url = UNATTENDED.notify_settings(row["site"]) if UNATTENDED else (True, None)
+    url = site_url or NOTIFY_URL
+    if not (enabled and url):
         return
     body = {k: row[k] for k in row.keys()}
     body["text"] = (f"Panda Remote: {row['technician_name'] or row['technician_id']} connected to "
@@ -180,12 +212,40 @@ def notify(session_id):
 
     def send():
         try:
-            req = urllib.request.Request(NOTIFY_URL, data=json.dumps(body).encode(),
+            req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                          headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=10).read()
         except Exception as e:  # never block auditing on notifications
             log.warning("notify failed: %s", e)
     threading.Thread(target=send, daemon=True).start()
+
+
+NONCE_TTL = 3600
+
+
+def claim_nonce(nonce):
+    """True if this nonce is new (and records it); False for a retry already stored."""
+    with db() as con:
+        con.execute("DELETE FROM seen_nonces WHERE at < ?", (dt.datetime.now().timestamp() - NONCE_TTL,))
+        try:
+            con.execute("INSERT INTO seen_nonces(nonce, at) VALUES(?, ?)", (nonce, dt.datetime.now().timestamp()))
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+
+def release_nonce(nonce):
+    with db() as con:
+        con.execute("DELETE FROM seen_nonces WHERE nonce=?", (nonce,))
+
+
+def forward_upstream(path, raw, ip):
+    try:
+        req = urllib.request.Request(UPSTREAM + path, data=raw, method="POST", headers={
+            "Content-Type": "application/json", "X-Forwarded-For": ip})
+        urllib.request.urlopen(req, timeout=10).read()
+    except Exception as e:
+        log.warning("forward to rustdesk-api failed: %s", e)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -213,12 +273,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def bearer(self):
+        h = self.headers.get("Authorization", "")
+        return h[7:].strip() if h[:7].lower() == "bearer " else ""
+
+    def reply_json(self, code, obj):
+        self.reply(code, json.dumps(obj).encode())
+
     def do_GET(self):
         if self.path == "/healthz":
             return self.reply(200, b"ok", "text/plain")
+        if self.path == "/api/panda/rmm/devices":
+            return self.reply_json(*UNATTENDED.rmm_devices(self.bearer()))
         self.reply(404, b"not found", "text/plain")
 
     def do_POST(self):
+        if self.path.startswith("/api/panda/"):
+            return self.panda_post()
         if self.path not in ("/api/audit/conn", "/api/audit/file"):
             return self.reply(404, b"not found", "text/plain")
         n = int(self.headers.get("Content-Length") or 0)
@@ -233,32 +304,77 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, b'{"error":"bad json"}')
         ip = self.client_ip()
         kind = "conn" if self.path.endswith("/conn") else "file"
+        nonce = s(ev.get("nonce"), 64)
         try:
             with _lock:
-                append_chain({"received_at": now(), "kind": kind, "device_ip": ip, "data": ev})
-                if kind == "conn":
-                    sid = record_conn(ev, ip)
-                else:
-                    record_file(ev)
-                    sid = None
+                if nonce and not claim_nonce(nonce):
+                    return self.reply(200, b"")  # retry of an event already stored
+                try:
+                    append_chain({"received_at": now(), "kind": kind, "device_ip": ip, "data": ev})
+                    if kind == "conn":
+                        sid = record_conn(ev, ip)
+                    else:
+                        record_file(ev)
+                        sid = None
+                except Exception:
+                    if nonce:
+                        release_nonce(nonce)  # let the client's retry store it
+                    raise
             if sid:
                 notify(sid)
-        except Exception:
-            log.exception("failed to record audit event")
-        # Forward to rustdesk-api (its admin UI shows the same events).
-        try:
-            req = urllib.request.Request(UPSTREAM + self.path, data=raw, method="POST", headers={
-                "Content-Type": "application/json", "X-Forwarded-For": ip})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                return self.reply(r.status, r.read())
         except Exception as e:
-            log.warning("forward to rustdesk-api failed: %s", e)
-            return self.reply(200)  # recorded locally; don't make clients retry forever
+            log.exception("failed to record audit event")
+            # RustDesk retries 2xx-with-{"error"} bodies (same nonce).
+            return self.reply(200, json.dumps({"error": f"panda-audit: {type(e).__name__}"}).encode())
+        # Forward to rustdesk-api in the background (its admin UI shows the same
+        # events); its reply never reaches the client.
+        threading.Thread(target=forward_upstream, args=(self.path, raw, ip), daemon=True).start()
+        # RustDesk 1.5.x treats only an EMPTY 2xx body as "stored".
+        return self.reply(200, b"")
+
+
+    def panda_post(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > MAX_BODY:
+            return self.reply(413, b'{"error":"bad size"}')
+        try:
+            body = json.loads(self.rfile.read(n))
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            return self.reply(400, b'{"error":"bad json"}')
+        ip = self.client_ip()
+        route = self.path[len("/api/panda/"):]
+        try:
+            if route == "enroll":
+                res = UNATTENDED.enroll(body, ip)
+            elif route == "intent":
+                res = UNATTENDED.intent(body, self.bearer(), ip)
+            elif route == "authorize":
+                res = UNATTENDED.authorize(body, ip)
+            elif route == "unenroll":
+                res = UNATTENDED.unenroll(body, ip)
+            else:
+                res = (404, {"error": "not found"})
+        except Exception:
+            log.exception("panda %s failed", route)
+            res = (500, {"error": "server error", "allow": False})
+        self.reply_json(*res)
+
+
+def locked_chain(record):
+    with _lock:
+        append_chain(record)
+
+
+UNATTENDED = None
 
 
 def main():
+    global UNATTENDED
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     init()
+    UNATTENDED = panda_unattended.Unattended(db, UPSTREAM, locked_chain)
     host, port = LISTEN.rsplit(":", 1)
     srv = ThreadingHTTPServer((host, int(port)), Handler)
     log.info("panda-audit listening on %s, upstream %s, notify=%s", LISTEN, UPSTREAM, bool(NOTIFY_URL))

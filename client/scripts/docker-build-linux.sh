@@ -10,7 +10,11 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 IMAGE="${BUILDER_IMAGE:-panda-remote-builder:1.5.5}"
+# Values already set in the environment win over client/panda.env.
+_keep="$(for v in PANDA_EDITION PANDA_RENDEZVOUS_SERVER PANDA_RS_PUB_KEY PANDA_API_SERVER PANDA_VERSION; do
+  if [[ -n "${!v:-}" ]]; then printf '%s=%q\n' "$v" "${!v}"; fi; done)"
 if [[ -f "$REPO/client/panda.env" ]]; then set -a; . "$REPO/client/panda.env"; set +a; fi
+eval "$_keep"
 : "${PANDA_EDITION:=support}"
 : "${PANDA_VERSION:=$(git -C "$REPO" describe --tags --always 2>/dev/null || echo dev)}"
 : "${CARGO_FEATURES:=flutter,unix-file-copy-paste}"
