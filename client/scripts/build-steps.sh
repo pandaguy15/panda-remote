@@ -9,6 +9,10 @@
 # and the PANDA_* build values in the environment.
 set -euo pipefail
 STEP="$1"; TREE="$2"; DIST="${3:-dist}"
+# Resolve paths BEFORE cd-ing into the tree: CI calls this with relative paths
+# (client/scripts/build-steps.sh linux "$WORK" out) and expects out/ at the repo root.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+mkdir -p "$DIST"; DIST="$(cd "$DIST" && pwd)"
 cd "$TREE"
 
 bridge() {
@@ -44,7 +48,7 @@ linux() {
   else
     bridge
   fi
-  "$(dirname "${BASH_SOURCE[0]}")/stamp-version.sh" . "${PANDA_VERSION:-0.0.0}"
+  "$SCRIPT_DIR/stamp-version.sh" . "${PANDA_VERSION:-0.0.0}"
   echo "==> cargo build ($CARGO_FEATURES) edition=$PANDA_EDITION version=$PANDA_VERSION"
   cargo build --locked --lib --release --features "${CARGO_FEATURES:-flutter}"
   patch_flutter_sdk
