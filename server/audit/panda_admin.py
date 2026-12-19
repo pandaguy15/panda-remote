@@ -19,6 +19,12 @@ Run on the server through the wrapper:   sudo server/scripts/panda-admin.sh <com
   device revoke DEVICE_ID [--by NAME]       immediate: next connect is refused, AB entry removed
   device unrevoke DEVICE_ID                 allow re-enrollment
   device forget DEVICE_ID                   delete the record (lets another machine enroll this ID)
+  group add NAME [--shared]                 create a rustdesk-api user group (e.g. technicians)
+  tech add USERNAME --group NAME [--nickname "Zubair"] [--email E]
+                                            create a technician; the password is read from stdin
+                                            (min 12 chars, never printed), e.g.
+                                            printf '%s' "$PW" | panda-admin.sh tech add zubair --group technicians
+  tech list
   tech revoke USERNAME                      disable the rustdesk-api user + kill all tokens
   tech enable USERNAME
   lock list                                 sign-in / enrollment lockouts in force
@@ -28,6 +34,7 @@ Run on the server through the wrapper:   sudo server/scripts/panda-admin.sh <com
 import argparse
 import datetime as dt
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -317,6 +324,50 @@ def tech_revoke(a, api):
           "and remove their Technician app from their computer.")
 
 
+def group_add(a, api):
+    r = api.ro().execute("SELECT id FROM groups WHERE name=?", (a.name,)).fetchone()
+    if r:
+        print(f"group {a.name} already exists (id {r[0]})")
+        return
+    api._admin("/api/admin/group/create", {"name": a.name, "type": 2 if a.shared else 1})
+    r = api.ro().execute("SELECT id FROM groups WHERE name=?", (a.name,)).fetchone()
+    if not r:
+        die(f"rustdesk-api did not create group {a.name}")
+    audit("group-add", group=a.name, shared=a.shared)
+    print(f"group {a.name} created (id {r[0]})")
+
+
+def tech_add(a, api):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,31}", a.username):
+        die("username: 2-32 letters, digits, . _ -")
+    pw = sys.stdin.read().rstrip("\n") if not sys.stdin.isatty() else ""
+    if len(pw) < 12:
+        die("pipe a password of at least 12 characters on stdin (it is never printed)")
+    con = api.ro()
+    g = con.execute("SELECT id FROM groups WHERE name=?", (a.group,)).fetchone()
+    if not g:
+        die(f"no group {a.group} (panda-admin group add {a.group})")
+    if con.execute("SELECT id FROM users WHERE username=?", (a.username,)).fetchone():
+        die(f"user {a.username} already exists (change its password in the admin UI)")
+    api._admin("/api/admin/user/create", {"username": a.username, "nickname": a.nickname or a.username,
+                                          "email": a.email or "", "group_id": g[0], "is_admin": False, "status": 1,
+                                          "remark": "temporary password set by panda-admin: change at first sign-in"})
+    r = api.ro().execute("SELECT id FROM users WHERE username=?", (a.username,)).fetchone()
+    if not r:
+        die(f"rustdesk-api did not create {a.username}")
+    api._admin("/api/admin/user/changePwd", {"id": r[0], "password": pw})
+    audit("tech-add", username=a.username, group=a.group)
+    print(f"{a.username} created in {a.group} (id {r[0]}). The password is TEMPORARY: rustdesk-api cannot force a change, "
+          "so ask them to change it after the first sign-in (admin UI or Technician app).")
+
+
+def tech_list(a, api):
+    q = ("SELECT u.username, COALESCE(g.name,''), u.is_admin, u.status, u.remark FROM users u "
+         "LEFT JOIN groups g ON g.id=u.group_id ORDER BY u.username")
+    for name, grp, adm, st, rem in api.ro().execute(q):
+        print(f"{name:20} {grp:16} {'admin' if adm else 'tech':6} {'enabled' if st == 1 else 'DISABLED':8} {rem or ''}")
+
+
 def tech_enable(a, api):
     _set_user_status(api, a.username, 1)
     audit("tech-enable", username=a.username)
@@ -413,7 +464,20 @@ def main():
     x.add_argument("device_id")
     x.set_defaults(fn=device_forget)
 
+    gr = sub.add_parser("group").add_subparsers(dest="cmd", required=True)
+    x = gr.add_parser("add")
+    x.add_argument("name")
+    x.add_argument("--shared", action="store_true", help="rustdesk-api share group (members see each other's devices)")
+    x.set_defaults(fn=group_add)
+
     h = sub.add_parser("tech").add_subparsers(dest="cmd", required=True)
+    x = h.add_parser("add")
+    x.add_argument("username")
+    x.add_argument("--group", required=True)
+    x.add_argument("--nickname")
+    x.add_argument("--email")
+    x.set_defaults(fn=tech_add)
+    h.add_parser("list").set_defaults(fn=tech_list)
     for name, fn in (("revoke", tech_revoke), ("enable", tech_enable)):
         x = h.add_parser(name)
         x.add_argument("username")
