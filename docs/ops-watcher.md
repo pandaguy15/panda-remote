@@ -203,4 +203,5 @@ uninstall. To point the watcher at such a lab VM, set:
 - `PANDA_OPS_RESOLVE=<vm ip>`
 - `PANDA_OPS_INSECURE_TLS=1`
 
-These are lab-only settings.
+These are lab-only settings. To keep lab host keys out of your normal `~/.ssh/known_hosts`, also set
+`PANDA_OPS_KNOWN_HOSTS=<file>`.
