@@ -49,6 +49,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # GitHub git dependencies (cargo + pub) time out now and then: retry instead of failing
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_TIMEOUT: "120"
   # Mirrors upstream RustDesk 1.5.5 .github/workflows/flutter-build.yml — bump together
   # with client/UPSTREAM (see docs/upstream-updates.md).
   RUST_VERSION: "1.75"
@@ -208,7 +211,8 @@ jobs:
       - name: flutter pub get
         if: steps.gate.outputs.run == 'true'
         working-directory: client/work/rustdesk/flutter
-        run: flutter pub get --enforce-lockfile
+        shell: bash
+        run: ../../../scripts/retry.sh 4 30 flutter pub get --enforce-lockfile
       - uses: dtolnay/rust-toolchain@master
         if: steps.gate.outputs.run == 'true'
         with: { toolchain: "${{ env.RUST_VERSION }}", targets: x86_64-pc-windows-msvc, components: rustfmt }
@@ -224,6 +228,11 @@ jobs:
         env: { VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static }
         run: |
           "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Fetch Rust dependencies (with retries)
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        working-directory: client/work/rustdesk
+        run: ../../scripts/retry.sh 4 30 cargo fetch --locked
       - name: Build (cargo + flutter)
         if: steps.gate.outputs.run == 'true'
         shell: pwsh
@@ -369,7 +378,10 @@ jobs:
       - name: Install prerequisites
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y build-essential clang cmake curl gcc git g++ libayatana-appindicator3-dev \
+          # The runner image ships libunwind-14-dev (LLVM), which conflicts with libunwind-dev,
+          # a dependency of libgstreamer1.0-dev ("held broken packages").
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y build-essential clang cmake curl gcc git g++ libayatana-appindicator3-dev libunwind-dev \
             libasound2-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-3-dev \
             libpulse-dev libva-dev libvdpau-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxdo-dev libxfixes-dev libpam0g-dev llvm-dev nasm ninja-build pkg-config python3-pil
@@ -425,7 +437,8 @@ jobs:
           echo "PANDA_RS_PUB_KEY=$k" >>"$GITHUB_ENV"
       - name: Patched source tree + version stamp
         run: |
-          pip3 install pillow
+          # Homebrew Python is "externally managed" (PEP 668): install for this user only.
+          python3 -m pip install --user --break-system-packages pillow
           client/scripts/apply.sh "$WORK"
           client/scripts/stamp-version.sh "$WORK" "$VERSION"
       - uses: actions/download-artifact@v4
@@ -441,7 +454,8 @@ jobs:
         run: |
           brew install nasm create-dmg
           "$VCPKG_ROOT/vcpkg" install --triplet x64-osx --x-install-root="$VCPKG_ROOT/installed"
-          (cd flutter && flutter pub get --enforce-lockfile)
+          (cd flutter && ../../../scripts/retry.sh 4 30 flutter pub get --enforce-lockfile)
+          ../../scripts/retry.sh 4 30 cargo fetch --locked
           python3 ./build.py --flutter --hwcodec --unix-file-copy-paste
           mkdir -p ../../../out
           create-dmg --volname "Panda Remote Support" --window-size 640 360 --icon-size 128 \

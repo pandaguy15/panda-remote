@@ -9,6 +9,10 @@
 # and the PANDA_* build values in the environment.
 set -euo pipefail
 STEP="$1"; TREE="$2"; DIST="${3:-dist}"
+# Resolve paths BEFORE cd-ing into the tree: CI calls this with relative paths
+# (client/scripts/build-steps.sh linux "$WORK" out) and expects out/ at the repo root.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+mkdir -p "$DIST"; DIST="$(cd "$DIST" && pwd)"
 cd "$TREE"
 
 bridge() {
@@ -19,7 +23,7 @@ bridge() {
   # Same pinning upstream's bridge job does for its 3.22.3 codegen SDK.
   sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
   git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
-  (cd flutter && "$fl" pub get --enforce-lockfile >/dev/null)
+  (cd flutter && "$SCRIPT_DIR/retry.sh" 4 30 "$fl" pub get --enforce-lockfile >/dev/null)
   PATH="$(dirname "$fl"):$PATH" flutter_rust_bridge_codegen \
     --rust-input ./src/flutter_ffi.rs \
     --dart-output ./flutter/lib/generated_bridge.dart \
@@ -44,12 +48,13 @@ linux() {
   else
     bridge
   fi
-  "$(dirname "${BASH_SOURCE[0]}")/stamp-version.sh" . "${PANDA_VERSION:-0.0.0}"
+  "$SCRIPT_DIR/stamp-version.sh" . "${PANDA_VERSION:-0.0.0}"
   echo "==> cargo build ($CARGO_FEATURES) edition=$PANDA_EDITION version=$PANDA_VERSION"
+  "$SCRIPT_DIR/retry.sh" 4 30 cargo fetch --locked
   cargo build --locked --lib --release --features "${CARGO_FEATURES:-flutter}"
   patch_flutter_sdk
   echo "==> flutter build linux"
-  (cd flutter && flutter pub get --enforce-lockfile >/dev/null && flutter build linux --release)
+  (cd flutter && "$SCRIPT_DIR/retry.sh" 4 30 flutter pub get --enforce-lockfile >/dev/null && flutter build linux --release)
   local bundle=flutter/build/linux/x64/release/bundle
   strip "$bundle/lib/librustdesk.so" || true
   local name="panda-remote-${PANDA_EDITION}-${PANDA_VERSION}-linux-x86_64"

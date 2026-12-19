@@ -36,6 +36,38 @@ Copy this block for each change.
 
 <!-- Open entries go below this line, newest first. -->
 
+## 2026-12-19 CI dry-run fixes: MSI build and token in logs, macOS bundle, uninstall trace
+
+- Why: the first full CI dry runs (Actions runs 50432244785, 50438012366) found:
+  1. the Service MSI did not build (WiX 4 refuses an authored `MsiHiddenProperties`);
+  2. the enrollment token was written into verbose MSI logs (`/l*v`) by the Registry table;
+  3. the macOS build copied the service binary into a hard-coded `RustDesk.app`;
+  4. uninstall did not report the unenroll to the server and left the service config
+     folder (`ServiceProfiles\LocalService\AppData\Roaming\PandaRemote`) behind;
+  5. Linux/Windows builds died on transient GitHub TLS timeouts while fetching git dependencies.
+- Commits: on fix/ci-runner-deps (merged to main after a green dry run)
+  - `client/installer/panda_msi.py`: no authored `MsiHiddenProperties`; SITE/ENROLL_TOKEN are written
+    by a deferred DLL action `PandaStoreEnroll` (HideTarget) added to upstream's CustomActions.dll
+  - `client/patches/0005-...`: macOS `Panda Remote.app`
+  - `client/overlay/src/panda.rs`: `--panda-unenroll` leaves a trace (no secrets) in
+    `C:\Windows\Temp\PandaRemote-uninstall.log` and retries removing a folder still in use.
+    **Important fix:** Windows Installer runs the uninstall action as SYSTEM but with the
+    installing user's environment, so the config path resolved into THAT USER's
+    `%APPDATA%\PandaRemote`. The device was not unenrolled, and `--purge` deleted the
+    user's own Panda Remote folder (seen in run 50445090764). Unenroll now re-runs itself
+    with SYSTEM's profile, and refuses to unenroll or purge anything outside
+    `ServiceProfiles\LocalService`. The smoke test checks that a user's folder survives.
+  - `client/scripts/retry.sh` + workflow: fetch retries; build-steps.sh path fix
+  - smoke test: device ID read from `enc_id`; token-not-in-log check; uninstall diagnostics
+- Affects: Service MSI (install, uninstall); macOS build; build pipeline. Support and
+  Technician exes are unchanged in behaviour.
+- Tests: CI dry run 50451897016 all green: every build (Windows x3, Linux x2, macOS, portal), windows-smoke 43/43 (install, upgrade keeps enrollment, uninstall unenrolls + removes only the service config). Windows Support/Technician, both Linux
+  builds and the portal bundle passed.
+- Not tested: a real RMM push and a real uninstall on the spare PC (SETH-CHECKLIST step 11):
+  after uninstall, check that the device shows as unenrolled in `panda-admin.sh device list`.
+- Risk / rollback: MSI-only. If PandaStoreEnroll fails, the install stops with an error
+  (Return=check) instead of installing an unenrolled service; the previous MSI stays installed.
+
 ## 2026-12-18 client icons: tray icon + installer images from the Panda logo; logo tracking
 
 - Why: building the client-logo path (portal branding request) showed that

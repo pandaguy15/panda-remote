@@ -679,7 +679,44 @@ pub fn handle_cli() -> Option<i32> {
         }
         "--panda-unenroll" if edition() == Edition::Service => {
             let purge = std::env::args().any(|a| a == "--purge");
+            #[cfg(windows)]
+            {
+                // Windows Installer gives deferred actions the INSTALLING USER's environment,
+                // and Windows expands the AppData known folder from %USERPROFILE%, so
+                // Config::path would point into that user's profile instead of the
+                // service's. Re-run once with SYSTEM's profile: hbb_common maps
+                // ...\system32\config\systemprofile to ...\ServiceProfiles\LocalService.
+                let cfg = Config::path("").display().to_string();
+                if !is_service_config_path(&cfg) {
+                    if std::env::var("PANDA_UNENROLL_CHILD").is_ok() {
+                        uninstall_note(&format!("unenroll refused: {} is not the service's config", cfg));
+                        return Some(1);
+                    }
+                    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+                    let prof = format!("{}\\system32\\config\\systemprofile", root);
+                    uninstall_note(&format!("config resolved to {}; re-running with the service profile", cfg));
+                    let code = std::env::current_exe()
+                        .and_then(|exe| {
+                            std::process::Command::new(exe)
+                                .args(std::env::args().skip(1))
+                                .env("USERPROFILE", &prof)
+                                .env("APPDATA", format!("{}\\AppData\\Roaming", prof))
+                                .env("LOCALAPPDATA", format!("{}\\AppData\\Local", prof))
+                                .env("PANDA_UNENROLL_CHILD", "1")
+                                .status()
+                        })
+                        .map(|st| st.code().unwrap_or(1))
+                        .unwrap_or(1);
+                    return Some(code);
+                }
+            }
             let token = Config::get_option(DEVICE_TOKEN_KEY);
+            uninstall_note(&format!(
+                "unenroll start: purge={} enrolled={} config={}",
+                purge,
+                !token.is_empty(),
+                Config::path("").display()
+            ));
             if token.is_empty() {
                 if purge {
                     purge_local_state();
@@ -697,12 +734,37 @@ pub fn handle_cli() -> Option<i32> {
             let _ = set_device_password(&random_password()); // forget the shared one
             let _ = std::fs::remove_file(policy_path());
             println!("unenroll {}", if ok { "ok" } else { "failed (revoke in panda-admin)" });
+            uninstall_note(if ok { "server unenroll: ok" } else { "server unenroll: FAILED (revoke the device in panda-admin)" });
             if purge {
                 purge_local_state();
             }
             Some(0)
         }
         _ => None,
+    }
+}
+
+/// The Windows service keeps its config under ...\ServiceProfiles\LocalService\...
+/// Uninstall must never unenroll or purge anything else (such as a user's own
+/// Panda Remote folder).
+#[cfg(windows)]
+fn is_service_config_path(p: &str) -> bool {
+    p.to_lowercase().contains("\\serviceprofiles\\localservice\\")
+}
+
+/// MSI uninstall runs us without a console: leave a short trace (no secrets) where
+/// installer logs normally go, so a failed unenroll can be diagnosed.
+fn uninstall_note(line: &str) {
+    log::info!("Panda: {}", line);
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        let p = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+            .join("Temp")
+            .join("PandaRemote-uninstall.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(f, "{} {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line);
+        }
     }
 }
 
@@ -753,7 +815,11 @@ fn purge_local_state() {
     #[cfg(windows)]
     {
         if let Some(d) = Config::path("").parent() {
-            dirs.push(d.to_path_buf());
+            if is_service_config_path(&format!("{}\\", d.display())) {
+                dirs.push(d.to_path_buf());
+            } else {
+                uninstall_note(&format!("purge skipped {}: not the service's config", d.display()));
+            }
         }
     }
     #[cfg(not(windows))]
@@ -772,9 +838,28 @@ fn purge_local_state() {
             continue;
         }
         match std::fs::remove_dir_all(&d) {
-            Ok(_) => println!("removed {}", d.display()),
+            Ok(_) => uninstall_note(&format!("removed {}", d.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => println!("could not remove {}: {}", d.display(), e),
+            Err(e) => {
+                uninstall_note(&format!("could not remove {} yet: {}", d.display(), e));
+                // Usually a file this very process (or a just-stopped one) still has open,
+                // such as its own log. Retry from a detached cmd once we have exited.
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const DETACHED_PROCESS: u32 = 0x0000_0008;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let cmd = format!(
+                        "ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"",
+                        d.display()
+                    );
+                    let _ = std::process::Command::new("cmd")
+                        .arg("/c")
+                        .raw_arg(&cmd) // cmd.exe parses its own quoting
+                        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+                        .spawn();
+                }
+            }
         }
     }
 }

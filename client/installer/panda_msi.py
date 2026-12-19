@@ -31,23 +31,30 @@ PANDA_WXS = r'''<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
 
 		<Property Id="SITE" Secure="yes" />
 		<Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
-		<Property Id="MsiHiddenProperties" Value="ENROLL_TOKEN" />
+		<Property Id="Panda.StoreEnroll" Hidden="yes" />
 
 		<Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR (SITE AND ENROLL_TOKEN)"
 			Message="Panda Remote Service needs SITE and ENROLL_TOKEN. Example: msiexec /i PandaRemoteService.msi /qn SITE=acme-isd ENROLL_TOKEN=pe_... (ask Panda Technologies for a token)" />
 
-		<!-- Read once by the service on first start; the token value is deleted after a
-		     successful enrollment, the key is removed on uninstall. -->
-		<Component Id="Panda.Enroll" Directory="INSTALLFOLDER_INNER" Guid="7E0B1C3D-55A2-4F7B-9C1E-2B8D6A4F9013" Condition="SITE AND ENROLL_TOKEN">
-			<RegistryKey Root="HKLM" Key="SOFTWARE\PandaRemote\Enroll" ForceDeleteOnUninstall="yes">
-				<RegistryValue Name="Site" Type="string" Value="[SITE]" KeyPath="yes" />
-				<RegistryValue Name="Token" Type="string" Value="[ENROLL_TOKEN]" />
-			</RegistryKey>
+		<!-- HKLM\SOFTWARE\PandaRemote\Enroll (Site, Token) is read once by the service on
+		     first start; it deletes the token after a successful enrollment. It is written
+		     by the PandaStoreEnroll DLL action (HideTarget), NOT the Registry table: Windows
+		     Installer logs every Registry-table value in a verbose log (/l*v), hidden
+		     property or not. This component only removes the key on uninstall. -->
+		<Component Id="Panda.Enroll" Directory="INSTALLFOLDER_INNER" Guid="3B6F0E2A-8D41-4C57-A1E9-5F2C7D9B0A64">
+			<RegistryValue Root="HKLM" Key="SOFTWARE\PandaRemote\Msi" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+			<RemoveRegistryKey Root="HKLM" Key="SOFTWARE\PandaRemote\Enroll" Action="removeOnUninstall" />
 		</Component>
+
+		<SetProperty Id="Panda.StoreEnroll" Value="[SITE]&#9;[ENROLL_TOKEN]" Sequence="execute"
+			Before="Panda.StoreEnroll" Condition="SITE AND ENROLL_TOKEN AND NOT REMOVE" />
+		<CustomAction Id="Panda.StoreEnroll" BinaryRef="Custom_Actions_Dll" DllEntry="PandaStoreEnroll"
+			Execute="deferred" Impersonate="no" HideTarget="yes" Return="check" />
 
 		<CustomAction Id="Panda.Unenroll" FileRef="App.exe" ExeCommand="--panda-unenroll --purge"
 			Execute="deferred" Impersonate="no" Return="ignore" />
 		<InstallExecuteSequence>
+			<Custom Action="Panda.StoreEnroll" Before="CreateStartService" Condition="SITE AND ENROLL_TOKEN AND NOT REMOVE" />
 			<Custom Action="Panda.Unenroll" Before="RemoveFiles"
 				Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
 		</InstallExecuteSequence>
@@ -56,6 +63,64 @@ PANDA_WXS = r'''<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
 '''
 
 DISPLAY = "Panda Remote Service"
+
+# Added to upstream's CustomActions.dll (res/msi/CustomActions/CustomActions.cpp).
+PANDA_CA_CPP = r"""
+
+// ---- Panda Remote (client/installer/panda_msi.py) ------------------------------------
+// Writes HKLM\SOFTWARE\PandaRemote\Enroll (Site, Token) from CustomActionData
+// "SITE<TAB>TOKEN". A deferred action with HideTarget="yes": unlike the Registry table,
+// its data never appears in a verbose MSI log, so the enrollment token stays out of
+// RMM / msiexec /l*v logs.
+UINT __stdcall PandaStoreEnroll(__in MSIHANDLE hInstall)
+{
+    HRESULT hr = S_OK;
+    DWORD er = ERROR_SUCCESS;
+    LPWSTR pwzData = NULL;
+    LPWSTR pwzTab = NULL;
+    HKEY hKey = NULL;
+    LSTATUS st = ERROR_SUCCESS;
+    size_t cchData = 0;
+
+    hr = WcaInitialize(hInstall, "PandaStoreEnroll");
+    ExitOnFailure(hr, "Failed to initialize");
+    hr = WcaGetProperty(L"CustomActionData", &pwzData);
+    ExitOnFailure(hr, "failed to get CustomActionData");
+    cchData = wcslen(pwzData);
+    pwzTab = wcschr(pwzData, L'\t');
+    if (pwzTab == NULL || pwzTab == pwzData || pwzTab[1] == L'\0') {
+        WcaLog(LOGMSG_STANDARD, "PandaStoreEnroll: SITE or ENROLL_TOKEN missing, nothing stored");
+        goto LExit;
+    }
+    *pwzTab = L'\0';
+    st = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\PandaRemote\\Enroll", 0, NULL, 0,
+                         KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &hKey, NULL);
+    if (st == ERROR_SUCCESS) {
+        st = RegSetValueExW(hKey, L"Site", 0, REG_SZ, (const BYTE*)pwzData,
+                            (DWORD)((wcslen(pwzData) + 1) * sizeof(wchar_t)));
+    }
+    if (st == ERROR_SUCCESS) {
+        st = RegSetValueExW(hKey, L"Token", 0, REG_SZ, (const BYTE*)(pwzTab + 1),
+                            (DWORD)((wcslen(pwzTab + 1) + 1) * sizeof(wchar_t)));
+    }
+    if (hKey != NULL) {
+        RegCloseKey(hKey);
+    }
+    if (st != ERROR_SUCCESS) {
+        hr = HRESULT_FROM_WIN32(st);
+        ExitOnFailure(hr, "PandaStoreEnroll: cannot write HKLM\\SOFTWARE\\PandaRemote\\Enroll");
+    }
+    WcaLog(LOGMSG_STANDARD, "PandaStoreEnroll: enrollment stored for site %ls", pwzData);
+
+LExit:
+    if (pwzData != NULL) {
+        SecureZeroMemory(pwzData, cchData * sizeof(wchar_t));
+    }
+    ReleaseStr(pwzData);
+    er = SUCCEEDED(hr) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+    return WcaFinalize(er);
+}
+"""
 
 LICENSE_RTF = r"""{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\f0\fs20
 {\b Panda Remote Service}\par
@@ -87,6 +152,16 @@ def main(msi_dir):
         s = s.replace('<Package Name="$(var.Product)"', f'<Package Name="{DISPLAY}"', 1)
         pkg.write_text(s, encoding="utf-8")
     assert f'<Package Name="{DISPLAY}"' in s, "Package.wxs <Package Name> changed upstream: update panda_msi.py"
+
+    cpp = d / "CustomActions/CustomActions.cpp"
+    c = cpp.read_text(encoding="utf-8-sig")
+    if "PandaStoreEnroll" not in c:
+        cpp.write_text(c.rstrip() + "\n" + PANDA_CA_CPP, encoding="utf-8")
+    dfile = d / "CustomActions/CustomActions.def"
+    df = dfile.read_text(encoding="utf-8-sig")
+    if "PandaStoreEnroll" not in df:
+        assert "EXPORTS" in df, "CustomActions.def layout changed upstream: update panda_msi.py"
+        dfile.write_text(df.rstrip() + "\n    PandaStoreEnroll\n", encoding="utf-8")
 
     (d / "Package/License.rtf").write_text(LICENSE_RTF, encoding="ascii")
 

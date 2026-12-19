@@ -75,7 +75,7 @@ server/            Docker Compose stack, Caddyfile, install.sh, healthcheck, pan
                      vm-install-test.sh (install.sh + ops on a throwaway Ubuntu 24.04 VM), unit tests
 client/            RustDesk fork as a patch set (rebase-friendly)
   UPSTREAM           pinned RustDesk tag + commit
-  patches/           0001 core hooks, 0002 Flutter UI hooks, 0003 product metadata, 0004 unattended
+  patches/           0001 core hooks, 0002 Flutter UI hooks, 0003 product metadata, 0004 unattended, 0005 macOS bundle path
   overlay/           Panda-only files copied into the tree (src/panda.rs, flutter/lib/panda/*)
   branding/logo.png  THE client logo (every icon comes from it): scripts/set-client-logo.sh
   installer/         MSI customisation (Panda Remote Service) + smoke/ (install/upgrade/uninstall test)

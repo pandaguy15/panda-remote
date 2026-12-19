@@ -65,7 +65,7 @@ function State {
   $c1 = Join-Path $CfgRoot "config\PandaRemote.toml"
   $c2 = Join-Path $CfgRoot "config\PandaRemote2.toml"
   [pscustomobject]@{
-    Id       = TomlValue $c1 "id"
+    Id       = TomlValue $c1 "enc_id"   # RustDesk keeps the device ID encrypted
     Password = TomlValue $c1 "password"
     Salt     = TomlValue $c1 "salt"
     Token    = TomlValue $c2 "panda-device-token"
@@ -91,6 +91,8 @@ function ServiceRunning { $s = Get-Service $Svc -ErrorAction SilentlyContinue; r
 Section "install $OldVersion (silent, SITE + ENROLL_TOKEN)"
 $rc = Msi "/i" $Old (Join-Path $Logs "1-install.log") @("SITE=$Site", "ENROLL_TOKEN=$Token")
 Check ($rc -eq 0 -or $rc -eq 3010) "msiexec /i exit code $rc"
+$il = Get-Content -Raw (Join-Path $Logs "1-install.log") -ErrorAction SilentlyContinue
+Check ($il -and -not $il.Contains($Token)) "ENROLL_TOKEN hidden in the verbose MSI log (Hidden=yes)"
 Check (WaitFor { ServiceRunning } 90) "service '$Svc' registered and running"
 $s = Get-CimInstance Win32_Service -Filter "Name='$Svc'" -ErrorAction SilentlyContinue
 Check ($s -and $s.StartMode -eq "Auto") "service starts at boot (StartMode=$($s.StartMode))"
@@ -147,9 +149,27 @@ Snapshot "2-after-upgrade"
 
 # ------------------------------------------------------------------ 3. uninstall
 Section "uninstall (silent)"
+# A user's own Panda Remote folder (Support/Technician settings) must survive an uninstall
+$userDir = Join-Path $env:APPDATA "PandaRemote"
+New-Item -ItemType Directory -Force $userDir | Out-Null
+Set-Content (Join-Path $userDir "smoke-keep.txt") "must survive the Service uninstall"
 $rc = Msi "/x" $New (Join-Path $Logs "3-uninstall.log")
 Check ($rc -eq 0 -or $rc -eq 3010) "msiexec /x exit code $rc"
 Start-Sleep 5
+# Diagnostics for the artifact: the unenroll trace and whatever the uninstall left behind
+$diag = Join-Path $Logs "3-after-uninstall"
+New-Item -ItemType Directory -Force $diag | Out-Null
+Copy-Item "$env:SystemRoot\Temp\PandaRemote-uninstall.log" $diag -ErrorAction SilentlyContinue
+if (Test-Path $CfgRoot) {
+  Get-ChildItem $CfgRoot -Recurse -Force -ErrorAction SilentlyContinue |
+    ForEach-Object { $_.FullName.Substring($CfgRoot.Length) } | Set-Content (Join-Path $diag "leftover-config-files.txt")
+  Get-ChildItem "$CfgRoot\log" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination $diag -ErrorAction SilentlyContinue
+}
+$u = Get-Content "$env:SystemRoot\Temp\PandaRemote-uninstall.log" -ErrorAction SilentlyContinue
+Write-Host "        unenroll trace: $($u -join ' | ')"
+Check ($u -match "unenroll start") "uninstall ran 'PandaRemote.exe --panda-unenroll --purge'"
+Check (Test-Path (Join-Path $userDir "smoke-keep.txt")) "the installing user's own %APPDATA%\PandaRemote was not touched"
+Remove-Item -Recurse -Force $userDir -ErrorAction SilentlyContinue
 Check ((Calls "/api/panda/unenroll").Count -eq 1) "server told the device is gone (unenroll)"
 Check (-not (Get-Service $Svc -ErrorAction SilentlyContinue)) "service removed"
 Check (-not (Get-Process -Name PandaRemote -ErrorAction SilentlyContinue)) "no PandaRemote process left"

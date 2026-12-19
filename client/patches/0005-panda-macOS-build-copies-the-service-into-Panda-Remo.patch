@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Seth Thompson <sthompson@pandatechs.com>
+Date: Fri, 18 Dec 2026 22:54:28 -0500
+Subject: [PATCH] panda: macOS build copies the service into Panda Remote.app
+
+
+diff --git a/build.py b/build.py
+index 9613234..9ac7847 100755
+--- a/build.py
++++ b/build.py
+@@ -843,7 +843,8 @@ def build_flutter_dmg(version, features):
+     mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
+     system2(
+         f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release')
+-    system2('cp -rf ../target/release/service ./build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/')
++    # Panda: the app bundle is named after PRODUCT_NAME (patch 0003), not RustDesk.app
++    system2('cp -rf ../target/release/service "./build/macos/Build/Products/Release/Panda Remote.app/Contents/MacOS/"')
+     '''
+     system2(
+         "create-dmg --volname \"RustDesk Installer\" --window-pos 200 120 --window-size 800 400 --icon-size 100 --app-drop-link 600 185 --icon RustDesk.app 200 190 --hide-extension RustDesk.app rustdesk.dmg ./build/macos/Build/Products/Release/RustDesk.app")
