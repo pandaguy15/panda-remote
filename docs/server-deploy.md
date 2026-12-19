@@ -58,9 +58,19 @@ sudo cat /root/panda-remote-admin.txt                    # admin UI login
 sudo /opt/panda-remote/server/healthcheck.sh             # all green?
 ```
 
-- **Back up `server/data/keys/` now**, off the server. If the key pair is lost, every client
-  build must be rebuilt and redistributed.
-- Admin UI: `https://remote.pandatechs.com/_admin/` (from an allowlisted IP).
+- **Backup key: do this before anything else.** install.sh created an age key pair for the encrypted
+  backups. The private half, `/root/panda-remote-backup-key.txt`, is the only thing that can decrypt
+  them. Move it off the server (details in §6):
+  ```bash
+  sudo cat /root/panda-remote-backup-key.txt        # -> password manager + offline USB stick
+  sudo /opt/panda-remote/server/scripts/backup.sh   # first backup now
+  sudo /opt/panda-remote/server/scripts/restore.sh --verify \
+       "$(ls -1t /var/backups/panda-remote/*.tar.age | head -n1)" /root/panda-remote-backup-key.txt
+  sudo shred -u /root/panda-remote-backup-key.txt   # only after the verify passed and the key is stored
+  ```
+  If both the server key pair and every backup are lost, every client build must be rebuilt and redistributed,
+  and every unattended PC reinstalled.
+- Admin UI (allowlisted public IP, see §4, or the SSH tunnel below): `https://remote.pandatechs.com/_admin/`.
   1. Change the admin password.
   2. Create a group `technicians`.
   3. Create a user per technician (e.g. `seth`, `zubair`) in that group. Use strong passwords and enable 2FA where offered.
@@ -79,13 +89,21 @@ sudo /opt/panda-remote/server/healthcheck.sh             # all green?
 |---|---|---|
 | `PANDA_DOMAIN` | remote.pandatechs.com | Public name: Caddy site, hbbs `-r` relay address |
 | `ACME_EMAIL` | it@pandatechs.com | Let's Encrypt account email |
-| `ADMIN_ALLOW_CIDRS` | 127.0.0.1/32 | Space-separated CIDRs allowed to reach `/_admin` and `/api/admin` |
+| `ADMIN_ALLOW_CIDRS` | (empty) | Public IPs/CIDRs allowed to reach `/_admin` and `/api/admin`. **Fail-closed**: empty or invalid = nobody (403). After a change run `sudo scripts/admin-allow.sh` |
 | `TLS_MODE` | (empty) | Empty = Let's Encrypt. `tls internal` for lab tests |
 | `TZ` | America/Chicago | Log/report time zone |
 | `ALWAYS_USE_RELAY` | N | `Y` forces all sessions through hbbr (predictable firewall path, more server bandwidth) |
 | `AUDIT_RETENTION_DAYS` | 365 | Days of session/audit history kept online, then archived (see [audit-logging.md](audit-logging.md)) |
 | `NOTIFY_WEBHOOK_URL` | (empty) | Default notify-on-connect webhook (Teams/Slack/n8n). Per-client override in panda-admin |
-| `API_BAN_THRESHOLD` / `API_TOKEN_EXPIRE` | 10 / 72h | Login brute-force ban threshold, technician token lifetime |
+| `API_BAN_THRESHOLD` / `API_TOKEN_EXPIRE` | 10 / 72h | rustdesk-api's own ban threshold, technician token lifetime |
+| `GUARD_LOGIN_USER_FAILS` / `_WINDOW` / `_LOCK` | 5 / 900 / 900 | Account lockout: N failed sign-ins within WINDOW s lock the account for LOCK s (technicians and admin UI) |
+| `GUARD_LOGIN_IP_FAILS` / `_WINDOW` / `_LOCK` | 20 / 3600 / 3600 | Address lockout across accounts (password spraying) |
+| `GUARD_ENROLL_IP_FAILS` / `_WINDOW` / `_LOCK` | 10 / 900 / 900 | Address lockout for failed enrollments (token guessing) |
+| `GUARD_LOGIN_RATE`, `GUARD_ENROLL_RATE`, `GUARD_PANDA_RATE` | 20 / 120 / 600 | Requests per minute per address (sign-in / enrollment / other device calls) |
+| `BACKUP_AGE_RECIPIENTS` | generated | age public key(s) the nightly backup is encrypted to |
+| `BACKUP_DIR` / `BACKUP_KEEP` | /var/backups/panda-remote / 30 | Where backups go, how many daily ones to keep |
+| `BACKUP_RSYNC_TARGET` / `BACKUP_SSH_KEY` | (empty) / /root/.ssh/panda-backup | Optional off-box copy after every backup (`user@nas:/path/`) |
+| `RELEASES_KEEP` | 3 | Client releases kept on the portal for rollback (min 2) |
 | `PANDA_SVC_ADMIN_PASSWORD` | generated | Service account for unattended enrollment (do not change by hand) |
 | `PANDA_INTENT_TTL` | 120 | Seconds a technician's connect intent is valid |
 | `PANDA_RMM_TOKEN` | (empty) | Enables the read-only RMM inventory API (see [unattended.md](unattended.md)) |
@@ -102,22 +120,81 @@ Apply changes with `cd /opt/panda-remote/server && sudo docker compose up -d`, o
 | Session report | `sudo ./scripts/audit-report.sh --days 30` (`--csv`, `--site`, `--tech`, `--device`) |
 | Verify audit log integrity | `sudo ./scripts/audit-verify.sh` |
 | Unattended clients/devices/technicians | `sudo ./scripts/panda-admin.sh --help` |
-| Backup now | `sudo ./scripts/backup.sh` → `/var/backups/panda-remote/` (copy off-box!) |
-| Update images | edit versions in `.env`, then `sudo docker compose pull && sudo docker compose up -d` |
-| Update this repo | `sudo git pull && sudo server/install.sh` |
+| Locked-out technician | `sudo ./scripts/panda-admin.sh lock list` · `lock clear --user zubair` (`--admin-user`, `--ip`) |
+| Change who reaches the admin UI | edit `ADMIN_ALLOW_CIDRS` in `.env`, then `sudo ./scripts/admin-allow.sh` |
+| Backup now | `sudo ./scripts/backup.sh` (encrypted, `/var/backups/panda-remote/`) |
+| Update the server | `sudo ./scripts/update.sh` (newest tag) or `sudo ./scripts/update.sh v1.0.1` |
+| Roll the server back | `sudo ./scripts/rollback.sh stack` |
+| Roll the download portal back | `sudo ./scripts/rollback.sh portal` (see [build-and-release.md](build-and-release.md)) |
+
+### Admin UI access
+
+The admin UI (`/_admin`, `/api/admin/*`) is **closed unless you open it**:
+
+- `ADMIN_ALLOW_CIDRS` holds your office/VPN public IPs, e.g. `"203.0.113.10/32"`.
+- `scripts/admin-allow.sh` validates the value and writes the Caddy allowlist.
+  - An empty value closes the admin UI to the internet.
+  - An invalid value (typo, `0.0.0.0/0`, anything broader than /16, private Docker or loopback ranges) also closes it; the script exits 1 and the healthcheck reports it.
+  - It never fails open.
+- **Break-glass, no static IP needed:** an SSH tunnel to the admin listener that only exists on the VM's loopback:
+  ```bash
+  ssh -L 8081:127.0.0.1:8081 you@remote.pandatechs.com     # then open http://localhost:8081/_admin/
+  ```
+- Don't publish an AAAA (IPv6) record for the domain. Docker forwards IPv6 connections with the gateway address, which the allowlist rejects by design, so IPv6 users would be locked out.
+
+### Backups
+
+`scripts/backup.sh` runs nightly at 02:45 (systemd timer). It writes
+`/var/backups/panda-remote/panda-remote-YYYY-MM-DD.tar.age`, keeps 30, and contains:
+
+| Item | Why |
+|---|---|
+| `data/keys/` | server key pair: **losing it orphans every deployed client** |
+| `rustdeskapi.db` (consistent SQLite copy) | technicians, groups, address books including the unattended device passwords |
+| `audit.db` + `events-*.jsonl` | session log, enrollment state, tamper-evident hash chain |
+| `.env` | configuration, service-account password |
+| `caddy.tar` | TLS certificates and ACME account |
+| `MANIFEST`, `SHA256SUMS` | when/where/which commit/which public key; per-file checksums |
+
+- Encrypted with [age](https://age-encryption.org) to `BACKUP_AGE_RECIPIENTS`. The script refuses to write an unencrypted backup.
+- Plaintext only ever exists in a private tmpfs directory while the archive is built.
+- Once the identity file is off the server, a stolen VM or a stolen backup does not expose the keys or the device passwords.
+- **Off-box copy (strongly recommended):** set `BACKUP_RSYNC_TARGET=backup@nas.example:/srv/panda-remote/` (and an
+  ssh key in `/root/.ssh/panda-backup`). The copy runs after every backup, and a failed copy fails the timer.
+  Alternatively, pull `/var/backups/panda-remote/` from your backup system.
+- Add a second recipient (e.g. a YubiKey or a colleague's age key) to `BACKUP_AGE_RECIPIENTS`, space separated,
+  so either key can restore.
+- The healthcheck warns when the newest backup is older than 30 hours, or when the identity file is still on the server.
 
 ### Restore from backup
 
 ```bash
-sudo mkdir -p /tmp/restore && sudo tar -xzf panda-remote-YYYY-MM-DD.tar.gz -C /tmp/restore
-cd /opt/panda-remote/server && sudo mkdir -p data/keys data/api data/audit
-sudo cp -a /tmp/restore/keys/* data/keys/                 # same key = existing clients keep working
-sudo cp /tmp/restore/rustdeskapi.db data/api/
-sudo cp -a /tmp/restore/audit/* data/audit/ && sudo chown -R 65534:65534 data/audit
-sudo cp /tmp/restore/env .env
-sudo tar -C data -xf /tmp/restore/caddy.tar               # certificates (optional)
-sudo ./install.sh
+# check a backup without changing anything (do this monthly)
+sudo ./scripts/restore.sh --verify /var/backups/panda-remote/panda-remote-2027-01-31.tar.age ~/panda-remote-backup-key.txt
+
+# full restore onto this server (keys, address book, audit, certificates)
+sudo ./scripts/restore.sh BACKUP.tar.age IDENTITY_FILE            # asks before stopping the stack
+sudo ./scripts/restore.sh BACKUP.tar.age IDENTITY_FILE --with-env # also replace .env
+
+# rebuilt VM: run install.sh first (same PANDA_DOMAIN), then
+sudo ./scripts/restore.sh BACKUP.tar.age IDENTITY_FILE --with-env
 ```
+
+- restore.sh decrypts into tmpfs, verifies every checksum, stops the stack, and moves the current data to `data.pre-restore-<time>/`; nothing is deleted.
+- It then puts the backup in place with the right owners, starts the stack and runs the healthcheck.
+- Restoring the **same key pair** is what lets every deployed client and unattended PC reconnect without changes.
+
+### Updating and rolling back the server
+
+```bash
+sudo ./scripts/update.sh v1.0.1      # backup -> record -> checkout -> install.sh -> healthcheck
+sudo ./scripts/rollback.sh stack     # back to the commit + .env that ran before the last update
+sudo ./scripts/rollback.sh stack --with-data ~/panda-remote-backup-key.txt   # also restore the pre-update backup
+```
+
+- update.sh refuses to run if tracked files were edited on the VM.
+- It takes an encrypted `pre-update` backup (kept 90 days) and logs every step to `data/deploy/history`.
+- Use `--with-data` only if the newer version changed a database format the older one can't read. It needs the backup identity file.
 
 ## 6. Healthcheck
 
@@ -127,6 +204,9 @@ sudo ./install.sh
 - hbbs/hbbr are reachable and the key pair exists with the private key at mode 600.
 - The portal and API answer, and `/webclient` is blocked.
 - The TLS certificate has more than 14 days left and the disk is under 85% full.
+- The admin allowlist is valid and matches `.env`.
+- The newest encrypted backup is less than 30 hours old, and the backup identity file is no longer on the server.
+- At least two client releases are kept for rollback.
 
 The systemd timer runs it every 5 minutes and logs failures to the journal
 (`journalctl -u panda-remote-healthcheck`). Hook that into your monitoring/RMM.

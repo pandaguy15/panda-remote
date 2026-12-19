@@ -57,19 +57,25 @@ privilege and a tamper-evident session log are defaults, not options.
 ## Repository
 
 ```
-server/            Docker Compose stack, Caddyfile, install.sh, healthcheck, panda-audit service,
-                   panda-admin CLI, backup/retention scripts, systemd timers
+server/            Docker Compose stack, Caddyfile, install.sh, healthcheck, panda-audit service
+                   (+ sign-in/enrollment lockout), panda-admin CLI, systemd timers
+  scripts/           admin-allow (fail-closed admin allowlist), backup/restore (age-encrypted),
+                     update/rollback, portal-release (keep + roll back client releases), audit tools
+  tests/             integration.sh: real stack + attack probes (runs in server-ci)
 client/            RustDesk fork as a patch set (rebase-friendly)
   UPSTREAM           pinned RustDesk tag + commit
   patches/           0001 core hooks, 0002 Flutter UI hooks, 0003 product metadata, 0004 unattended
   overlay/           Panda-only files copied into the tree (src/panda.rs, flutter/lib/panda/*)
   branding/logo.png  THE logo: replace this one file and rebuild
-  installer/         MSI customisation (Panda Remote Service)
+  installer/         MSI customisation (Panda Remote Service) + smoke/ (install/upgrade/uninstall test)
   scripts/           apply.sh, build-steps.sh, docker-build-linux.sh, sign-windows.ps1, …
   docker/            Linux builder image
-portal/            remote.pandatechs.com static site (index, source/AGPL page, manifest tooling)
+portal/            remote.pandatechs.com static site (index, source/AGPL page) + scripts/ to stage
+                   and verify releases (SHA256SUMS, manifest, links)
 docs/              guides (below)
-.github/workflows/ client-build.yml (build/sign/publish), server-ci.yml (lint/validate)
+.github/workflows/ client-build.yml (build, dry run, MSI smoke test, sign, publish),
+                   server-ci.yml (lint, validate, integration tests), secret-scan.yml (gitleaks)
+NOTICE             upstream attribution + every file Panda changed (AGPL §5)
 ```
 
 ## Quick start
@@ -85,7 +91,11 @@ sudo PANDA_DOMAIN=remote.pandatechs.com ACME_EMAIL=it@pandatechs.com \
 The script prints the server public key. Put it in GitHub secret `PANDA_RS_PUB_KEY`.
 Details: [docs/server-deploy.md](docs/server-deploy.md).
 
-**Clients.** Push a tag (`git tag v1.0.0 && git push --tags`). CI builds Support, Technician and Service, signs them if a certificate is configured, publishes them to `/downloads` and creates a GitHub Release.
+**Clients.** First run the workflow by hand with **dry_run** on (the default): it builds everything and smoke-tests
+the MSI (install → upgrade → uninstall) and the portal bundle, with no secrets and no publishing. Then push a tag
+(`git tag v1.0.0 && git push --tags`). CI builds Support, Technician and Service, signs them if a certificate is
+configured, publishes them to `/downloads` (keeping the previous releases for one-command rollback) and creates a
+GitHub Release.
 Details: [docs/build-and-release.md](docs/build-and-release.md).
 
 **Local Linux build** (Docker, about 10 GB builder image):
@@ -99,10 +109,10 @@ client/scripts/docker-build-linux.sh           # -> dist/panda-remote-support-<v
 
 | Guide | |
 |---|---|
-| [docs/server-deploy.md](docs/server-deploy.md) | Install, firewall, ports, TLS, admin UI, backup, healthcheck |
+| [docs/server-deploy.md](docs/server-deploy.md) | Install, firewall, ports, TLS, admin allowlist, encrypted backup/restore, update/rollback, healthcheck |
 | [docs/technician-guide.md](docs/technician-guide.md) | Connecting with code + password, sign-in, address book, unattended devices |
-| [docs/unattended.md](docs/unattended.md) | Phase 7: clients/sites, enrollment tokens, silent MSI install (RMM/GPO), policies, revoke, uninstall, RMM API hook |
-| [docs/build-and-release.md](docs/build-and-release.md) | CI, secrets, versioning, code signing, SmartScreen |
+| [docs/unattended.md](docs/unattended.md) | Phase 7: clients/sites, enrollment tokens, silent MSI install and updates (RMM/GPO), policies, revoke, uninstall, RMM API hook |
+| [docs/build-and-release.md](docs/build-and-release.md) | CI, dry run, MSI smoke test, what CI can't prove, versions, release rollback, code signing |
 | [docs/av-false-positives.md](docs/av-false-positives.md) | Antivirus false-positive checklist |
 | [docs/audit-logging.md](docs/audit-logging.md) | What is logged, reports, retention, tamper evidence, CJIS/FERPA notes |
 | [docs/upstream-updates.md](docs/upstream-updates.md) | Moving to a new RustDesk release |
