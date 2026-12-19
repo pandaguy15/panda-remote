@@ -9,6 +9,8 @@
 DEPLOY_DIR="$SERVER_DIR/data/deploy"
 SNAP_DIR="$DEPLOY_DIR/releases"
 DEPLOY_KEEP="${DEPLOY_KEEP:-3}"
+# Preferred restart order; services the checked-out compose file defines that are not
+# listed here (added by a newer release) start after these. See stage_services.
 STAGE_ORDER=(audit api brand caddy hbbr hbbs)
 # Test hooks (integration tests run the stack without published host ports).
 PANDA_HEALTHCHECK="${PANDA_HEALTHCHECK:-./healthcheck.sh --quiet}"
@@ -42,6 +44,31 @@ except Exception:
 PY
 }
 
+# The services of the compose file on disk (i.e. of the checked-out version), in
+# STAGE_ORDER first, then any others in compose order. Read at call time, so a deploy
+# started by an older deploy.sh still starts services the new release adds.
+stage_services() {
+  local all s
+  all="$(docker compose config --services 2>/dev/null)" || return 1
+  for s in "${STAGE_ORDER[@]}"; do grep -qx "$s" <<<"$all" && echo "$s"; done
+  while read -r s; do
+    [[ -n "$s" ]] || continue
+    printf '%s\n' "${STAGE_ORDER[@]}" | grep -qx "$s" || echo "$s"
+  done <<<"$all"
+}
+
+# Remove containers of this compose project whose service the checked-out version no
+# longer defines (e.g. a service added by the release being rolled back). Data dirs stay.
+remove_orphans() {
+  local proj cid svc
+  proj="$(docker compose config --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null)"
+  [[ -n "$proj" ]] || return 0
+  for cid in $(docker ps -aq --filter "label=com.docker.compose.project=$proj"); do
+    svc="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$cid")"
+    grep -qx "$svc" <<<"$1" || { echo "  removing $svc (not in this version)"; docker rm -f "$cid" >/dev/null; }
+  done
+}
+
 # snapshot_create REASON BACKUP_PATH -> prints snapshot dir
 snapshot_create() {
   local d; d="$SNAP_DIR/$(ts_utc)"
@@ -52,7 +79,7 @@ snapshot_create() {
   printf '%s\n' "$2" >"$d/backup"
   : >"$d/images.tsv"
   local svc cid img id
-  for svc in "${STAGE_ORDER[@]}"; do
+  for svc in $(stage_services); do
     cid="$(docker compose ps -q "$svc" 2>/dev/null | head -n1)"
     [[ -n "$cid" ]] || continue
     img="$(docker inspect -f '{{.Config.Image}}' "$cid")"
@@ -73,8 +100,10 @@ converge() { bash "$SERVER_DIR/install.sh" --converge >/dev/null; }
 
 # Start services one at a time; compose only recreates what changed.
 staged_up() {
-  local svc state
-  for svc in "${STAGE_ORDER[@]}"; do
+  local svc state svcs
+  svcs="$(stage_services)" || { echo "docker compose config failed"; return 1; }
+  remove_orphans "$svcs"
+  for svc in $svcs; do
     docker compose up -d --no-deps "$svc" >/dev/null 2>&1 || { echo "compose up $svc failed"; return 1; }
     for _ in $(seq 1 60); do
       state="$(docker inspect -f '{{.State.Status}}{{if .State.Health}}/{{.State.Health.Status}}{{end}}' \
@@ -109,6 +138,6 @@ snapshot_restore() {
     [[ -n "$id" ]] && docker image inspect "$id" >/dev/null 2>&1 && docker tag "$id" "$img"
   done <"$d/images.tsv"
   converge || return 1
-  docker compose up -d >/dev/null 2>&1 || return 1
+  docker compose up -d --remove-orphans >/dev/null 2>&1 || return 1
   staged_up
 }
