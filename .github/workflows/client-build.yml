@@ -49,6 +49,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # GitHub git dependencies (cargo + pub) time out now and then: retry instead of failing
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_TIMEOUT: "120"
   # Mirrors upstream RustDesk 1.5.5 .github/workflows/flutter-build.yml — bump together
   # with client/UPSTREAM (see docs/upstream-updates.md).
   RUST_VERSION: "1.75"
@@ -208,7 +211,8 @@ jobs:
       - name: flutter pub get
         if: steps.gate.outputs.run == 'true'
         working-directory: client/work/rustdesk/flutter
-        run: flutter pub get --enforce-lockfile
+        shell: bash
+        run: ../../../scripts/retry.sh 4 30 flutter pub get --enforce-lockfile
       - uses: dtolnay/rust-toolchain@master
         if: steps.gate.outputs.run == 'true'
         with: { toolchain: "${{ env.RUST_VERSION }}", targets: x86_64-pc-windows-msvc, components: rustfmt }
@@ -224,6 +228,11 @@ jobs:
         env: { VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static }
         run: |
           "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Fetch Rust dependencies (with retries)
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        working-directory: client/work/rustdesk
+        run: ../../scripts/retry.sh 4 30 cargo fetch --locked
       - name: Build (cargo + flutter)
         if: steps.gate.outputs.run == 'true'
         shell: pwsh
@@ -445,7 +454,8 @@ jobs:
         run: |
           brew install nasm create-dmg
           "$VCPKG_ROOT/vcpkg" install --triplet x64-osx --x-install-root="$VCPKG_ROOT/installed"
-          (cd flutter && flutter pub get --enforce-lockfile)
+          (cd flutter && ../../../scripts/retry.sh 4 30 flutter pub get --enforce-lockfile)
+          ../../scripts/retry.sh 4 30 cargo fetch --locked
           python3 ./build.py --flutter --hwcodec --unix-file-copy-paste
           mkdir -p ../../../out
           create-dmg --volname "Panda Remote Support" --window-size 640 360 --icon-size 128 \
