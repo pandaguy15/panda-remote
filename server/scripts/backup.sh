@@ -72,7 +72,8 @@ if [[ -n "${BACKUP_RSYNC_TARGET:-}" ]]; then
 fi
 
 # Daily backups rotate (BACKUP_KEEP); tagged ones (pre-update, manual) are kept 90 days.
-ls -1t "$DEST"/panda-remote-????-??-??.tar.age 2>/dev/null | tail -n +"$((KEEP + 1))" | xargs -r rm -f
+find "$DEST" -maxdepth 1 -name 'panda-remote-????-??-??.tar.age' -printf '%T@ %p\n' 2>/dev/null | sort -rn |
+  tail -n +"$((KEEP + 1))" | cut -d' ' -f2- | xargs -r rm -f || true
 find "$DEST" -maxdepth 1 -name 'panda-remote-*T*.tar.age' -mtime +90 -delete 2>/dev/null || true
 if compgen -G "$DEST/panda-remote-*.tar.gz" >/dev/null; then
   echo "backup: WARNING unencrypted pre-v0.6.0 archives (*.tar.gz, contain the private key) are still in $DEST; delete them once the encrypted backups are verified" >&2
