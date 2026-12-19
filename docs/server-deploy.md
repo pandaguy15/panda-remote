@@ -27,7 +27,7 @@ connection can't be made, so give it a link with good upload bandwidth.
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git
-sudo git clone https://github.com/<org>/panda-remote.git /opt/panda-remote
+sudo git clone https://github.com/pandaguy15/panda-remote.git /opt/panda-remote
 cd /opt/panda-remote
 sudo PANDA_DOMAIN=remote.pandatechs.com \
      ACME_EMAIL=it@pandatechs.com \

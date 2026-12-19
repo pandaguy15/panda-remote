@@ -25,7 +25,7 @@ Everything else is built. These steps need your accounts, money, DNS or decision
       Then install:
       ```bash
       sudo apt-get install -y git
-      sudo git clone https://github.com/<org>/panda-remote.git /opt/panda-remote
+      sudo git clone https://github.com/pandaguy15/panda-remote.git /opt/panda-remote
       sudo PANDA_DOMAIN=remote.pandatechs.com ACME_EMAIL=<your email> \
            ADMIN_ALLOW_CIDRS="<office public IP>/32" /opt/panda-remote/server/install.sh
       ```
@@ -66,7 +66,7 @@ Everything else is built. These steps need your accounts, money, DNS or decision
         every unattended PC.
 - [ ] **6. GitHub repository**: create `panda-remote` on GitHub and push this repo.
       ```bash
-      git remote add origin git@github.com:<org>/panda-remote.git
+      git remote add origin git@github.com:pandaguy15/panda-remote.git
       git push -u origin main --tags
       ```
       - **AGPL**: the repo must be **public**, or the source otherwise offered to everyone who gets a binary.
