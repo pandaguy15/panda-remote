@@ -246,6 +246,18 @@ firewall() {
 # ======================================================================================
 # 4. SSH hardening, never locking you out
 # ======================================================================================
+# The SSH connection ("client-ip client-port server-ip server-port") of the session that
+# ran us. sudo strips SSH_CONNECTION, so walk up the process tree to the login shell.
+ssh_session() {
+  [[ -n "${SSH_CONNECTION:-}" ]] && { echo "$SSH_CONNECTION"; return; }
+  local pid=$$ v
+  while [[ "$pid" -gt 1 ]]; do
+    v="$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^SSH_CONNECTION=//p' | head -n1)"
+    [[ -n "$v" ]] && { echo "$v"; return; }
+    pid="$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null || echo 1)"
+  done
+}
+
 ssh_reload() { systemctl reload ssh 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true; }
 
 harden_ssh() {
@@ -285,7 +297,7 @@ EOF
   fi
   ssh_reload
   install -d -m 755 "$ETC"
-  printf '%s\n' "${SSH_CONNECTION:-local}" >"$SSH_PENDING"
+  printf '%s\n' "$(ssh_session || true)" >"$SSH_PENDING"
   if have_systemd; then
     systemctl stop panda-ssh-revert.timer panda-ssh-revert.service >/dev/null 2>&1 || true
     systemd-run --quiet --unit=panda-ssh-revert --on-active=10min \
@@ -312,8 +324,9 @@ EOF
 
 confirm_ssh() {
   [[ -f "$SSH_PENDING" ]] || { [[ -f "$ETC/ssh-hardening-confirmed" ]] && { echo "SSH hardening already confirmed."; exit 0; }; die "no SSH change is waiting for confirmation (or it already reverted: re-run install.sh)"; }
-  [[ -n "${SSH_CONNECTION:-}" ]] || die "run this from a NEW ssh session, not the console"
-  [[ "$SSH_CONNECTION" != "$(cat "$SSH_PENDING")" ]] || die "this is the same session that ran install.sh: open a NEW one"
+  local me; me="$(ssh_session || true)"
+  [[ -n "$me" ]] || die "run this from a NEW ssh session (that is the point: it proves key login works), not the console"
+  [[ "$me" != "$(cat "$SSH_PENDING")" ]] || die "this is the same session that ran install.sh: open a NEW one"
   have_systemd && systemctl stop panda-ssh-revert.timer panda-ssh-revert.service >/dev/null 2>&1 || true
   install -d -m 755 "$ETC"; date -Is >"$ETC/ssh-hardening-confirmed"; rm -f "$SSH_PENDING"
   echo "SSH hardening confirmed and kept: key-only logins, no root login. You can close this session."

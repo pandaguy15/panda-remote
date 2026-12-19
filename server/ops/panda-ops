@@ -25,6 +25,7 @@ non-reversible tags (ip#1a2b3c, id#4d5e6f), e-mail addresses and long tokens are
 import datetime as dt
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -103,21 +104,36 @@ def tag(kind, value):
 
 
 IPV4 = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
-IPV6 = re.compile(r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b")
+IPV6 = re.compile(r"(?<![\w:.])[0-9a-fA-F:]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*(?![\w:])")
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 LONGTOK = re.compile(r"\b[A-Za-z0-9+/_=-]{24,}\b")
 DEVID = re.compile(r"(?<![\d.])\d{9,10}(?![\d.])")
-KV = re.compile(r"(?i)\b(password|passwd|pwd|token|secret|key|authorization|bearer|cookie)(\"?\s*[:=]\s*\"?)[^\s\",}]+")
+KV = re.compile(r"(?i)\b(password|passwd|pwd|token|secret|key|authorization|cookie|pk|sk|otp)(\"?\s*[:=]\s*\"?)([^\s\",}]+)")
+JWT = re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*")
+SPACED_ID = re.compile(r"(?<![\d.])\d{3} \d{3} \d{3}(?![\d.])")
+
+
+def _v6(m):
+    """Tag real IPv6 addresses only (times like 00:19:56 are not addresses)."""
+    v = m.group(0)
+    try:
+        addr = ipaddress.IPv6Address(v.split("%")[0])
+    except ValueError:
+        return v
+    return v if addr.is_loopback or addr.is_unspecified else tag("ip", v)
 
 
 def sanitize(text):
-    text = KV.sub(lambda m: m.group(1) + m.group(2) + "<redacted>", text)
-    text = re.sub(r"(?i)bearer\s+\S+", "Bearer <redacted>", text)
+    text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s\",}]+", r"\1 <redacted>", text)
+    text = JWT.sub("<redacted>", text)
+    text = KV.sub(lambda m: m.group(0) if m.group(3).lower() in ("bearer", "basic", "<redacted>")
+                  else m.group(1) + m.group(2) + "<redacted>", text)
     text = EMAIL.sub("<email>", text)
     text = IPV4.sub(lambda m: m.group(0) if m.group(0).startswith(("127.", "172.31.250.")) else tag("ip", m.group(0)), text)
-    text = IPV6.sub(lambda m: tag("ip", m.group(0)), text)
+    text = IPV6.sub(_v6, text)
     text = LONGTOK.sub("<redacted>", text)
     text = DEVID.sub(lambda m: tag("id", m.group(0)), text)
+    text = SPACED_ID.sub(lambda m: tag("id", m.group(0).replace(" ", "")), text)
     return text
 
 
@@ -352,12 +368,14 @@ def cmd_cert(_):
     r = run(["bash", "-c", f"echo | openssl s_client -connect 127.0.0.1:443 -servername {shlex.quote(dom)} 2>/dev/null"
              " | openssl x509 -noout -enddate -issuer"], timeout=30)
     m = re.search(r"notAfter=(.*)", r.stdout)
-    days = None
+    days = hours = None
     if m:
         end = dt.datetime.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=dt.timezone.utc)
-        days = (end - dt.datetime.now(dt.timezone.utc)).days
+        left = end - dt.datetime.now(dt.timezone.utc)
+        days, hours = left.days, round(left.total_seconds() / 3600, 1)
     iss = re.search(r"issuer=(.*)", r.stdout)
-    out({"domain": dom, "days_left": days, "issuer": iss.group(1).strip() if iss else None})
+    out({"domain": dom, "days_left": days, "hours_left": hours, "issuer": iss.group(1).strip() if iss else None,
+         "tls_mode": env_value("TLS_MODE") or "acme"})
 
 
 def cmd_releases(_):
