@@ -50,7 +50,8 @@ flock -n 9 || { echo "deploy: another deploy/rollback is running" >&2; exit 2; }
 refuse() { deploy_log action=deploy result=refused ref="$REF" by="$BY" reason="$REASON" detail="$1"; echo "deploy: REFUSED: $1" >&2; exit 2; }
 
 TO=""
-for cand in "$REF" "refs/remotes/ops/$REF" "origin/$REF"; do
+# Order: a tag, a ref shipped by the ops watcher's bundle, GitHub (update.sh fetched it), local.
+for cand in "refs/tags/$REF" "refs/remotes/ops/$REF" "refs/remotes/origin/$REF" "$REF"; do
   TO="$(git -C "$REPO_DIR" rev-parse --verify --quiet "$cand^{commit}" || true)"
   [[ -n "$TO" ]] && break
 done
