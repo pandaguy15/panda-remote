@@ -48,7 +48,8 @@ case "${1:-}" in
     done
     [[ "$N" =~ ^[1-9]$ ]] || die "--to must be 1..$DEPLOY_KEEP"
     [[ -z "$ID" || -f "$ID" ]] || die "--with-data needs the backup identity file"
-    exec 9>"/run/lock/panda-remote-deploy.lock" 2>/dev/null || exec 9>"$DEPLOY_DIR/.lock"
+    LOCK=/run/lock/panda-remote-deploy.lock; [[ -d /run/lock ]] || LOCK="$DEPLOY_DIR/.lock"
+    exec 9>"$LOCK"
     flock -n 9 || die "a deploy/rollback is running"
     TARGET="$(snapshots_newest_first | sed -n "${N}p")"
     [[ -n "$TARGET" ]] || die "no snapshot #$N (see: rollback.sh list)"

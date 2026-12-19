@@ -387,7 +387,19 @@ def cmd_deploy_log(args):
     n = int(args[0]) if args and args[0].isdigit() else 20
     p = os.path.join(SERVER, "data/deploy/deploy-log.jsonl")
     lines = open(p).read().splitlines()[-min(n, 200):] if os.path.exists(p) else []
-    print(sanitize("\n".join(lines)))
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        for k in ("from", "to"):  # commit hashes are not secret; keep them short and readable
+            if re.fullmatch(r"[0-9a-f]{40}", rec.get(k, "")):
+                rec[k] = rec[k][:12]
+        for k in ("snapshot", "backup"):
+            if rec.get(k):
+                rec[k] = os.path.basename(rec[k])
+        print(json.dumps({k: (sanitize(v) if isinstance(v, str) and k not in ("from", "to", "snapshot", "backup", "at")
+                              else v) for k, v in rec.items()}))
 
 
 def cmd_journal(args):

@@ -44,7 +44,8 @@ done
 [[ -n "$REF" ]] || { echo "usage: deploy.sh REF [--reason TEXT] [--security] [--wait MIN]" >&2; exit 2; }
 [[ "$WAIT" =~ ^[0-9]+$ ]] || { echo "deploy: --wait needs minutes" >&2; exit 2; }
 
-exec 9>"/run/lock/panda-remote-deploy.lock" 2>/dev/null || exec 9>"$SERVER_DIR/data/deploy/.lock"
+LOCK=/run/lock/panda-remote-deploy.lock; [[ -d /run/lock ]] || LOCK="$SERVER_DIR/data/deploy/.lock"
+exec 9>"$LOCK"
 flock -n 9 || { echo "deploy: another deploy/rollback is running" >&2; exit 2; }
 
 refuse() { deploy_log action=deploy result=refused ref="$REF" by="$BY" reason="$REASON" detail="$1"; echo "deploy: REFUSED: $1" >&2; exit 2; }
