@@ -9,7 +9,7 @@
 DEPLOY_DIR="$SERVER_DIR/data/deploy"
 SNAP_DIR="$DEPLOY_DIR/releases"
 DEPLOY_KEEP="${DEPLOY_KEEP:-3}"
-STAGE_ORDER=(audit api caddy hbbr hbbs)
+STAGE_ORDER=(audit api brand caddy hbbr hbbs)
 # Test hooks (integration tests run the stack without published host ports).
 PANDA_HEALTHCHECK="${PANDA_HEALTHCHECK:-./healthcheck.sh --quiet}"
 PANDA_SMOKE="${PANDA_SMOKE:-python3 ops/smoke_connect.py --host 127.0.0.1 --key-file data/keys/id_ed25519.pub --state data/deploy/smoke-peer.json}"

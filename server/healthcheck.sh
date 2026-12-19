@@ -23,7 +23,7 @@ note() { [[ $QUIET -eq 1 ]] || printf '  \033[33mWARN\033[0m  %s\n' "$*"; }
 [[ $QUIET -eq 1 ]] || echo "Panda Remote healthcheck — $DOMAIN — $(date -Is)"
 
 # 1. containers
-for svc in hbbs hbbr api audit caddy; do
+for svc in hbbs hbbr api audit brand caddy; do
   state="$(docker compose ps --format '{{.State}}' "$svc" 2>/dev/null | head -n1)"
   if [[ "$state" == "running" ]]; then ok "container $svc running"; else bad "container $svc is '${state:-missing}'"; fi
 done
@@ -58,6 +58,13 @@ code="$("${CURL[@]}" "https://$DOMAIN/" 2>/dev/null)"; [[ "$code" == "200" ]] &&
 code="$("${CURL[@]}" "https://$DOMAIN/api/version" 2>/dev/null)"; [[ "$code" == "200" ]] && ok "api /api/version 200" || bad "api /api/version returned '${code:-error}'"
 code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --resolve "$DOMAIN:443:127.0.0.1" -k "https://$DOMAIN/webclient/" 2>/dev/null)"
 [[ "$code" == "404" ]] && ok "web client disabled" || bad "/webclient/ returned $code (should be 404)"
+# portal branding: page rendered by Caddy's templates (no raw {{ }}), live set served
+page="$(curl -s --max-time 10 --resolve "$DOMAIN:443:127.0.0.1" -k "https://$DOMAIN/" 2>/dev/null)"
+bv="$(cat data/branding/current/v 2>/dev/null || true)"
+if [[ "$page" == *"{{"* ]]; then bad "portal page shows raw template code (Caddy templates not active)"
+elif [[ -n "$bv" && "$page" == *"/brand/favicon.ico?v=$bv"* ]]; then ok "portal branding live (version $bv)"
+else note "portal branding set not live yet (panda-brand starting?)"; fi
+code="$("${CURL[@]}" "https://$DOMAIN/brand/favicon.ico?v=$bv" 2>/dev/null)"; [[ "$code" == "200" ]] && ok "favicon served" || bad "/brand/favicon.ico returned '${code:-error}'"
 
 # 6. certificate lifetime
 if [[ -z "${TLS_MODE:-}" ]]; then

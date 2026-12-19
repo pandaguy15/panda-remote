@@ -140,6 +140,45 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  brand:
+    # panda-brand: portal logo/favicon changeable at runtime (admin page /_admin/brand/,
+    # CLI: scripts/panda-admin.sh branding ...). Image = dependencies only, built here;
+    # the code is mounted from ./brand like panda-audit's.
+    build: ./brand
+    image: panda-remote-brand:${BRAND_IMAGE_TAG:-1}
+    pull_policy: build
+    container_name: panda-brand
+    command: ["python3", "-u", "/app/brand.py", "serve"]
+    user: "65534:65534"
+    read_only: true
+    tmpfs: ["/tmp"]
+    environment:
+      - TZ=${TZ:-America/Chicago}
+      - DATA_DIR=/data
+      - DEFAULTS_DIR=/defaults
+      - DOWNLOADS_DIR=/portal-downloads
+      - RUSTDESK_API_DB=/api-data/rustdeskapi.db
+      - AUDIT_URL=http://audit:8080
+      - TRUST_PROXY=172.31.250.0/24
+      - BRAND_GROUPS=${BRAND_GROUPS:-technicians}
+      - BRAND_MAX_BYTES=${BRAND_MAX_BYTES:-2097152}
+    volumes:
+      - ./brand:/app:ro
+      - ./data/branding:/data
+      - ../portal/assets:/defaults:ro
+      - ../portal/downloads:/portal-downloads:ro
+      - ./data/api:/api-data:ro
+    expose: ["8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+    networks: [panda]
+    depends_on: [audit]
+    restart: unless-stopped
+    logging: *logging
+
   caddy:
     image: caddy:${CADDY_VERSION:-2.10-alpine}
     container_name: panda-caddy
@@ -152,6 +191,8 @@ services:
       # admin allowlist snippet, written ONLY by scripts/admin-allow.sh (fail-closed)
       - ./data/caddy-allow.d:/etc/caddy/allow.d:ro
       - ../portal:/srv/portal:ro
+      # live branding set (panda-brand writes it; Caddy serves /brand/ and stamps ?v=)
+      - ./data/branding:/srv/branding:ro
       - ./data/caddy:/data
       - ./data/caddy-config:/config
     ports:

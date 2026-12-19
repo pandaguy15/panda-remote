@@ -124,10 +124,37 @@ class Watcher(unittest.TestCase):
         self.assertNotIn("admin@example.org", out)
         self.assertIn("127.0.0.1", out)
 
-    def test_shipped_pending_file_has_no_open_entries(self):
+    def test_shipped_pending_file_open_entries_escalate(self):
+        # Open entries in the shipped file must be reported (and escalated) one by one
+        import re
+        with open(os.path.join(REPO, "docs", "PENDING-CLIENT-RELEASE.md")) as f:
+            body = re.sub(r"^```.*?^```", "", f.read(), flags=re.M | re.S)
+        open_entries = [l for l in body.splitlines() if l.startswith("## ") and l != "## Template"
+                        and "[released" not in l and "[rejected" not in l]
         F = WATCH.Findings()
         WATCH.pending_client_release(F)
-        self.assertNotIn("pending-client-release", F.items)
+        if open_entries:
+            item = F.items["pending-client-release"]
+            self.assertTrue(item["escalate"])
+            self.assertEqual(len(item["evidence"]), len(open_entries))
+        else:
+            self.assertNotIn("pending-client-release", F.items)
+
+    def test_released_and_rejected_entries_are_closed(self):
+        import re, tempfile
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "docs"))
+        with open(os.path.join(d, "docs", "PENDING-CLIENT-RELEASE.md"), "w") as f:
+            f.write("## Template\n```\n## YYYY-MM-DD x\n```\n## 2027-01-02 a [released v1.0.1]\n"
+                    "## 2027-01-03 b [Rejected]\n## 2027-01-04 c\n")
+        old = WATCH.REPO
+        WATCH.REPO = d
+        try:
+            F = WATCH.Findings()
+            WATCH.pending_client_release(F)
+        finally:
+            WATCH.REPO = old
+        self.assertEqual(F.items["pending-client-release"]["evidence"], ["2027-01-04 c"])
 
     def test_key_inside_repo_refused(self):
         os.environ["PANDA_OPS_KEY"] = os.path.join(REPO, "ops", "id_ed25519")

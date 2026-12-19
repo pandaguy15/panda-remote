@@ -1,0 +1,393 @@
+{
+ "started": "2026-12-19T02:10:59+00:00",
+ "status": "ESCALATE",
+ "host": "remote.pandatechs.com",
+ "since": "24h",
+ "findings": [
+  {
+   "key": "backup-key-on-server",
+   "severity": "high",
+   "category": "security",
+   "title": "Backup private key is still on the server",
+   "detail": "Anyone who gets the server also gets the backups. Move it offline (SETH-CHECKLIST step 5).",
+   "evidence": null,
+   "escalate": true,
+   "kind": "security",
+   "count": 1
+  },
+  {
+   "key": "no-release",
+   "severity": "medium",
+   "category": "portal",
+   "title": "No client release published on the portal yet",
+   "detail": "Expected before the first v* tag; afterwards the download button is broken.",
+   "evidence": null,
+   "escalate": false,
+   "kind": "ops",
+   "count": 1
+  },
+  {
+   "key": "log:caddy:{\"level\":\"warn\",\"ts\":N.N,\"logger\":\"admin\",\"msg\":\"admin endpoint disabled\"}",
+   "severity": "low",
+   "category": "logs",
+   "title": "caddy: warning x2",
+   "detail": "`{\"level\":\"warn\",\"ts\":1797645515.206999,\"logger\":\"admin\",\"msg\":\"admin endpoint disabled\"}` (first 2026-12-19T01:58:35, last 2026-12-19T01:59:27)",
+   "evidence": {
+    "service": "caddy",
+    "pattern": "{\"level\":\"warn\",\"ts\":N.N,\"logger\":\"admin\",\"msg\":\"admin endpoint disabled\"}",
+    "count": 2,
+    "first": "2026-12-19T01:58:35",
+    "last": "2026-12-19T01:59:27",
+    "example": "{\"level\":\"warn\",\"ts\":1797645515.206999,\"logger\":\"admin\",\"msg\":\"admin endpoint disabled\"}"
+   },
+   "escalate": false,
+   "kind": "ops",
+   "count": 2
+  },
+  {
+   "key": "log:caddy:{\"level\":\"warn\",\"ts\":N.N,\"msg\":\"exiting; byeee!! \ud83d\udc4b\",\"signal\":\"SIGTERM\"}",
+   "severity": "low",
+   "category": "logs",
+   "title": "caddy: warning x1",
+   "detail": "`{\"level\":\"warn\",\"ts\":1797645539.9395068,\"msg\":\"exiting; byeee!! \ud83d\udc4b\",\"signal\":\"SIGTERM\"}` (first 2026-12-19T01:58:59, last 2026-12-19T01:58:59)",
+   "evidence": {
+    "service": "caddy",
+    "pattern": "{\"level\":\"warn\",\"ts\":N.N,\"msg\":\"exiting; byeee!! \ud83d\udc4b\",\"signal\":\"SIGTERM\"}",
+    "count": 1,
+    "first": "2026-12-19T01:58:59",
+    "last": "2026-12-19T01:58:59",
+    "example": "{\"level\":\"warn\",\"ts\":1797645539.9395068,\"msg\":\"exiting; byeee!! \ud83d\udc4b\",\"signal\":\"SIGTERM\"}"
+   },
+   "escalate": false,
+   "kind": "ops",
+   "count": 1
+  },
+  {
+   "key": "log:hbbr:WARN [src/relay_server.rs:N] Relay authentication failed from [::ffff:ip#bNeNc]:N - invalid key",
+   "severity": "low",
+   "category": "logs",
+   "title": "hbbr: warning x1",
+   "detail": "`[2026-12-19 02:01:29.929768 +00:00] WARN [src/relay_server.rs:431] Relay authentication failed from [::ffff:ip#b09e3c]:65470 - invalid key` (first 2026-12-19T02:01:29, last 2026-12-19T02:01:29)",
+   "evidence": {
+    "service": "hbbr",
+    "pattern": "WARN [src/relay_server.rs:N] Relay authentication failed from [::ffff:ip#bNeNc]:N - invalid key",
+    "count": 1,
+    "first": "2026-12-19T02:01:29",
+    "last": "2026-12-19T02:01:29",
+    "example": "[2026-12-19 02:01:29.929768 +00:00] WARN [src/relay_server.rs:431] Relay authentication failed from [::ffff:ip#b09e3c]:65470 - invalid key"
+   },
+   "escalate": false,
+   "kind": "ops",
+   "count": 1
+  },
+  {
+   "key": "log:hbbr:WARN [src/relay_server.rs:N] Relay authentication failed from [ip#daNa]:N - invalid key",
+   "severity": "low",
+   "category": "logs",
+   "title": "hbbr: warning x2",
+   "detail": "`[2026-12-19 01:58:48.878624 +00:00] WARN [src/relay_server.rs:431] Relay authentication failed from [ip#da230a]:54692 - invalid key` (first 2026-12-19T01:58:48, last 2026-12-19T02:08:58)",
+   "evidence": {
+    "service": "hbbr",
+    "pattern": "WARN [src/relay_server.rs:N] Relay authentication failed from [ip#daNa]:N - invalid key",
+    "count": 2,
+    "first": "2026-12-19T01:58:48",
+    "last": "2026-12-19T02:08:58",
+    "example": "[2026-12-19 01:58:48.878624 +00:00] WARN [src/relay_server.rs:431] Relay authentication failed from [ip#da230a]:54692 - invalid key"
+   },
+   "escalate": false,
+   "kind": "ops",
+   "count": 2
+  },
+  {
+   "key": "no-offbox",
+   "severity": "low",
+   "category": "backup",
+   "title": "Backups are not copied off the server (BACKUP_RSYNC_TARGET)",
+   "detail": "",
+   "evidence": null,
+   "escalate": false,
+   "kind": "ops",
+   "count": 1
+  },
+  {
+   "key": "noise:caddy:{\"level\":\"info\",\"ts\":N.N,\"logger\":\"tls.issuance.acme\",\"msg\":\"creating new accoun",
+   "severity": "info",
+   "category": "logs",
+   "title": "caddy: info message (2x)",
+   "detail": "{\"level\":\"info\",\"ts\":1797645515.2288258,\"logger\":\"tls.issuance.acme\",\"msg\":\"creating new account because no account for configured email is known to us\",\"email\":\"<email>\",\"ca\":\"https://acme-v02.api.le",
+   "evidence": null,
+   "escalate": false,
+   "kind": "ops",
+   "count": 2
+  },
+  {
+   "key": "noise:caddy:{\"level\":\"warn\",\"ts\":N.N,\"logger\":\"http\",\"msg\":\"HTTP/N skipped because it requir",
+   "severity": "info",
+   "category": "logs",
+   "title": "caddy: expected/noise (8x)",
+   "detail": "{\"level\":\"warn\",\"ts\":1797645515.2167132,\"logger\":\"http\",\"msg\":\"HTTP/2 skipped because it requires TLS\",\"network\":\"tcp\",\"addr\":\":8081\"}",
+   "evidence": null,
+   "escalate": false,
+   "kind": "ops",
+   "count": 8
+  },
+  {
+   "key": "noise:hbbs:WARN [src/rendezvous_server.rs:N] Authentication failed from [::ffff:ip#bNeNc]:N",
+   "severity": "info",
+   "category": "logs",
+   "title": "hbbs: expected/noise (1x)",
+   "detail": "[2026-12-19 02:01:27.646117 +00:00] WARN [src/rendezvous_server.rs:683] Authentication failed from [::ffff:ip#b09e3c]:65456 for peer pandasmoke56122 - invalid key",
+   "evidence": null,
+   "escalate": false,
+   "kind": "ops",
+   "count": 1
+  },
+  {
+   "key": "noise:hbbs:WARN [src/rendezvous_server.rs:N] Authentication failed from [ip#daNa]:N for pee",
+   "severity": "info",
+   "category": "logs",
+   "title": "hbbs: expected/noise (2x)",
+   "detail": "[2026-12-19 01:58:46.866664 +00:00] WARN [src/rendezvous_server.rs:683] Authentication failed from [ip#da230a]:40482 for peer pandasmoke75502 - invalid key",
+   "evidence": null,
+   "escalate": false,
+   "kind": "ops",
+   "count": 2
+  }
+ ],
+ "evidence": {
+  "version": {
+   "repo": "v0.7.0-3-g90d0c4e",
+   "commit": "90d0c4e",
+   "RUSTDESK_SERVER_VERSION": "1.1.16",
+   "RUSTDESK_API_VERSION": "v2.7",
+   "CADDY_VERSION": "2.10-alpine",
+   "PYTHON_IMAGE_VERSION": "3.12-alpine"
+  },
+  "status": {
+   "containers": [
+    {
+     "service": "hbbs",
+     "state": "running",
+     "health": "-",
+     "restarts": 0,
+     "started": "2026-12-19T01:59:25",
+     "oom_killed": false,
+     "exit_code": 0,
+     "image": "rustdesk/rustdesk-server:1.1.16"
+    },
+    {
+     "service": "hbbr",
+     "state": "running",
+     "health": "-",
+     "restarts": 0,
+     "started": "2026-12-19T01:59:25",
+     "oom_killed": false,
+     "exit_code": 0,
+     "image": "rustdesk/rustdesk-server:1.1.16"
+    },
+    {
+     "service": "api",
+     "state": "running",
+     "health": "-",
+     "restarts": 0,
+     "started": "2026-12-19T01:59:25",
+     "oom_killed": false,
+     "exit_code": 0,
+     "image": "lejianwen/rustdesk-api:v2.7"
+    },
+    {
+     "service": "audit",
+     "state": "running",
+     "health": "healthy",
+     "restarts": 0,
+     "started": "2026-12-19T01:59:25",
+     "oom_killed": false,
+     "exit_code": 0,
+     "image": "python:3.12-alpine"
+    },
+    {
+     "service": "caddy",
+     "state": "running",
+     "health": "-",
+     "restarts": 0,
+     "started": "2026-12-19T01:59:25",
+     "oom_killed": false,
+     "exit_code": 0,
+     "image": "caddy:2.10-alpine"
+    }
+   ],
+   "host": {
+    "uptime_h": 0.2,
+    "load": [
+     "0.02",
+     "0.05",
+     "0.05"
+    ],
+    "cpus": 2,
+    "mem_used_pct": 16.6,
+    "mem_total_gb": 4.0,
+    "swap_used_pct": 0.0,
+    "disks": {
+     "root": {
+      "used_pct": 25.6,
+      "free_gb": 20.7
+     },
+     "data": {
+      "used_pct": 25.6,
+      "free_gb": 20.7
+     },
+     "backups": {
+      "used_pct": 25.6,
+      "free_gb": 20.7
+     }
+    }
+   }
+  },
+  "errors": {
+   "since": "24h",
+   "groups": [
+    {
+     "service": "caddy",
+     "pattern": "{\"level\":\"warn\",\"ts\":N.N,\"logger\":\"http\",\"msg\":\"HTTP/N skipped because it requires TLS\",\"network\":\"tcp\",\"addr\":\":N\"}",
+     "count": 8,
+     "first": "2026-12-19T01:58:35",
+     "last": "2026-12-19T01:59:27",
+     "example": "{\"level\":\"warn\",\"ts\":1797645515.2167132,\"logger\":\"http\",\"msg\":\"HTTP/2 skipped because it requires TLS\",\"network\":\"tcp\",\"addr\":\":8081\"}"
+    },
+    {
+     "service": "hbbs",
+     "pattern": "WARN [src/rendezvous_server.rs:N] Authentication failed from [ip#daNa]:N for peer pandasmokeN - invalid key",
+     "count": 2,
+     "first": "2026-12-19T01:58:46",
+     "last": "2026-12-19T02:08:56",
+     "example": "[2026-12-19 01:58:46.866664 +00:00] WARN [src/rendezvous_server.rs:683] Authentication failed from [ip#da230a]:40482 for peer pandasmoke75502 - invalid key"
+    },
+    {
+     "service": "hbbr",
+     "pattern": "WARN [src/relay_server.rs:N] Relay authentication failed from [ip#daNa]:N - invalid key",
+     "count": 2,
+     "first": "2026-12-19T01:58:48",
+     "last": "2026-12-19T02:08:58",
+     "example": "[2026-12-19 01:58:48.878624 +00:00] WARN [src/relay_server.rs:431] Relay authentication failed from [ip#da230a]:54692 - invalid key"
+    },
+    {
+     "service": "caddy",
+     "pattern": "{\"level\":\"warn\",\"ts\":N.N,\"logger\":\"admin\",\"msg\":\"admin endpoint disabled\"}",
+     "count": 2,
+     "first": "2026-12-19T01:58:35",
+     "last": "2026-12-19T01:59:27",
+     "example": "{\"level\":\"warn\",\"ts\":1797645515.206999,\"logger\":\"admin\",\"msg\":\"admin endpoint disabled\"}"
+    },
+    {
+     "service": "caddy",
+     "pattern": "{\"level\":\"info\",\"ts\":N.N,\"logger\":\"tls.issuance.acme\",\"msg\":\"creating new account because no account for configured email is known to us\",\"email\":\"<email>\",\"ca\":\"https://acme-vN.api.letsencrypt.org/directory\",\"error\":\"open /<redacted>.api.l",
+     "count": 2,
+     "first": "2026-12-19T01:58:35",
+     "last": "2026-12-19T01:58:35",
+     "example": "{\"level\":\"info\",\"ts\":1797645515.2288258,\"logger\":\"tls.issuance.acme\",\"msg\":\"creating new account because no account for configured email is known to us\",\"email\":\"<email>\",\"ca\":\"https://acme-v02.api.letsencrypt.org/directory\",\"error\":\"open /<redacted>.api.letsencrypt.org-directory/users/<email>/noc.json: no such file or directory\"}"
+    },
+    {
+     "service": "hbbs",
+     "pattern": "WARN [src/rendezvous_server.rs:N] Authentication failed from [::ffff:ip#bNeNc]:N for peer pandasmokeN - invalid key",
+     "count": 1,
+     "first": "2026-12-19T02:01:27",
+     "last": "2026-12-19T02:01:27",
+     "example": "[2026-12-19 02:01:27.646117 +00:00] WARN [src/rendezvous_server.rs:683] Authentication failed from [::ffff:ip#b09e3c]:65456 for peer pandasmoke56122 - invalid key"
+    },
+    {
+     "service": "hbbr",
+     "pattern": "WARN [src/relay_server.rs:N] Relay authentication failed from [::ffff:ip#bNeNc]:N - invalid key",
+     "count": 1,
+     "first": "2026-12-19T02:01:29",
+     "last": "2026-12-19T02:01:29",
+     "example": "[2026-12-19 02:01:29.929768 +00:00] WARN [src/relay_server.rs:431] Relay authentication failed from [::ffff:ip#b09e3c]:65470 - invalid key"
+    },
+    {
+     "service": "caddy",
+     "pattern": "{\"level\":\"warn\",\"ts\":N.N,\"msg\":\"exiting; byeee!! \ud83d\udc4b\",\"signal\":\"SIGTERM\"}",
+     "count": 1,
+     "first": "2026-12-19T01:58:59",
+     "last": "2026-12-19T01:58:59",
+     "example": "{\"level\":\"warn\",\"ts\":1797645539.9395068,\"msg\":\"exiting; byeee!! \ud83d\udc4b\",\"signal\":\"SIGTERM\"}"
+    }
+   ]
+  },
+  "security": {
+   "since": "24h",
+   "counts": {},
+   "hourly": {},
+   "top_failing_sources": []
+  },
+  "security_rate_per_hour": 0.0,
+  "sessions": {
+   "active": 0,
+   "by_mode": {},
+   "unclosed_older_than_12h": 0
+  },
+  "audit_verify": {
+   "ok": true,
+   "result": "OK: 3 events in 1 file(s), chain head <redacted>"
+  },
+  "backup": {
+   "last_run": {
+    "Result": "success",
+    "ExecMainExitTimestamp": "",
+    "ExecMainStatus": "0",
+    "ActiveState": "inactive"
+   },
+   "encrypted_backups": 2,
+   "newest": "panda-remote-2026-12-18T200851-pre-deploy.tar.age",
+   "newest_age_h": 0.0,
+   "newest_size_mb": 0.49,
+   "offbox_target_configured": false,
+   "identity_file_still_on_server": true,
+   "unencrypted_legacy_archives": 0
+  },
+  "health": "Panda Remote healthcheck \u2014 remote.pandatechs.com \u2014 2026-12-18T20:11:03-06:00\n  OK    container hbbs running\n  OK    container hbbr running\n  OK    container api running\n  OK    container audit running\n  OK    container caddy running\n  OK    tcp/21115 listening\n  OK    tcp/21116 listening\n  OK    tcp/21117 listening\n  OK    tcp/21118 listening\n  OK    tcp/21119 listening\n  OK    tcp/443 listening\n  OK    udp/21116 listening\n  OK    hbbs accepts TCP on 21116\n  OK    hbbr accepts TCP on 21117\n  OK    key pair present (pub: gXLhEq2mKNP2\u2026)\n  OK    hbbs enforcing key (-k _)\n  OK    private key mode 600\n  OK    portal https 200\n  OK    api /api/version 200\n  OK    web client disabled\n  OK    TLS certificate valid 89 more days\n  OK    admin UI allowlist: ok: ip#b09e3c/32\n  OK    latest backup 0h old: <redacted>.tar.age\n  WARN  backup private key still on this server: store it offline, then: sudo shred -u /<redacted>.txt\n  WARN  0 client release(s) on the portal: no rollback target yet\n  OK    disk 27% used\nHEALTHY\n\n",
+  "smoke_inside": "PASS  hbbs answers RegisterPeer (UDP 21116)\nPASS  test peer registered (RegisterPk OK)\nPASS  connect with a WRONG server key is refused (LICENSE_MISMATCH)\nPASS  connect request with OUR key reaches the customer peer\nPASS  unknown ID is reported as such (ID_NOT_EXIST)\nPASS  relay hbbr (TCP 21117) pairs two sides and carries data both ways\nPASS  relay refuses a WRONG server key\nsmoke_connect: 7/7 passed\n\n",
+  "deploy_log_tail": [
+   {
+    "at": "2026-12-19T02:08:58+00:00",
+    "action": "deploy",
+    "result": "deployed",
+    "ref": "deploy/production",
+    "from": "95b27b9531d0",
+    "to": "90d0c4e9db1c",
+    "by": "panda",
+    "reason": "panda-admin tech add (deployment)",
+    "security": "0",
+    "snapshot": "20261219T020851Z",
+    "backup": "panda-remote-2026-12-18T200851-pre-deploy.tar.age"
+   }
+  ],
+  "cert_inside": {
+   "domain": "remote.pandatechs.com",
+   "days_left": 89,
+   "hours_left": 2158.8,
+   "issuer": "C = US, O = Let's Encrypt, CN = YE1",
+   "tls_mode": "acme"
+  },
+  "tcp_from_outside": {
+   "80": "open",
+   "443": "open",
+   "21115": "open",
+   "21116": "open",
+   "21117": "open",
+   "21118": "open",
+   "21119": "open"
+  },
+  "tls": {
+   "days_left": 89,
+   "issuer": "Let's Encrypt"
+  },
+  "portal": {
+   "status": 200,
+   "links": [
+    "/downloads/PandaRemoteSupport.dmg",
+    "/downloads/PandaRemoteSupport.exe",
+    "/downloads/SHA256SUMS.txt",
+    "/downloads/panda-remote-support-linux-x86_64.tar.gz"
+   ]
+  }
+ }
+}

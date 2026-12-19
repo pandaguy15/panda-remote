@@ -22,7 +22,9 @@ a:hover { color: var(--red-dark); }
 
 .top { border-top: 4px solid var(--red); border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 12px; height: 64px; font-size: 18px; }
-.brand img { border-radius: 9px; }
+.brand img.logo { height: 40px; width: auto; max-width: 220px; object-fit: contain; border-radius: 6px; }
+/* very light logo on a transparent background (panda-brand sets the flag): red badge */
+.brand img.logo.on-dark { background: var(--red); padding: 4px 8px; height: 32px; box-sizing: content-box; }
 .brand .by { margin-left: auto; color: var(--muted); font-size: 14px; }
 
 .hero { text-align: center; padding: 48px 0 28px; }

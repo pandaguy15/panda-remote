@@ -23,6 +23,28 @@ from importlib import import_module  # noqa: E402
 mm = import_module("make-manifest")
 
 
+def client_logo_record():
+    """Which logo this client build contains, for the portal's branding page:
+    fingerprint (same algorithm as panda-brand) + a 128 px thumbnail. Needs Pillow;
+    without it the record is left out (the page then says 'not recorded')."""
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    logo = os.path.join(repo, "client", "branding", "logo.png")
+    try:
+        sys.path.insert(0, os.path.join(repo, "server", "brand"))
+        import base64
+        import hashlib
+        import brand_assets as BA
+        from PIL import Image
+        im = Image.open(logo).convert("RGBA")
+        thumb = BA.data_url_png(im, 128).split(",", 1)[1]
+        with open(logo, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+        return {"client_logo": {"source_sha256": sha, "fingerprint": BA.fingerprint(im), "png_base64": thumb}}
+    except Exception as e:  # noqa: BLE001 - optional metadata
+        print(f"stage-release: client logo not recorded ({type(e).__name__}: {e})", file=sys.stderr)
+        return {}
+
+
 def main(src, version, out):
     rel = os.path.join(out, "releases", version)
     cur = os.path.join(rel, "current")
@@ -43,8 +65,9 @@ def main(src, version, out):
         sys.exit("stage-release: no stable-name files (e.g. PandaRemoteSupport.exe) among the artifacts")
     for n in stable:
         os.link(os.path.join(rel, n), os.path.join(cur, n))
-    mm.write_manifest(rel, version)
-    mm.write_manifest(cur, version)
+    extra = client_logo_record()
+    mm.write_manifest(rel, version, extra)
+    mm.write_manifest(cur, version, extra)
     print(f"staged {version}: {len(seen)} files, {len(stable)} served at /downloads/: {', '.join(stable)}")
 
 

@@ -16,6 +16,7 @@ python3 - <<'PY' || fail=1
 import glob, os, py_compile, sys, tempfile
 out = tempfile.mkdtemp()
 files = glob.glob("server/audit/*.py") + glob.glob("server/ops/*.py") + glob.glob("server/tests/*.py") + \
+        glob.glob("server/brand/*.py") + glob.glob("client/scripts/*.py") + \
         glob.glob("ops/*.py") + glob.glob("portal/scripts/*.py") + glob.glob("client/installer/*.py") + \
         ["server/ops/panda-ops"]
 for f in files:
@@ -27,6 +28,8 @@ print(f"{len(files)} files OK")
 PY
 step "unit tests"
 python3 -m unittest discover -s server/tests -p 'test_*_unit.py' || fail=1
+step "branding unit tests (in the panda-brand image)"
+server/tests/run-brand-unit.sh || fail=1
 step "Caddyfile"
 docker run --rm -v "$PWD/server/Caddyfile:/etc/caddy/Caddyfile:ro" -e PANDA_DOMAIN=example.com -e ACME_EMAIL=a@example.com \
   caddy:2.10-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 && echo OK || { echo "caddy validate failed"; fail=1; }

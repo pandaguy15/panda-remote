@@ -5,6 +5,7 @@
 #   audit.db + events    session log, unattended enrollment state, hash chain
 #   .env                 configuration and service-account password
 #   caddy                TLS certificates + ACME account
+#   branding             portal logo/favicon set + change history (panda-brand)
 #
 # Output: $BACKUP_DIR/panda-remote-YYYY-MM-DD[THHMMSS-tag].tar.age (age-encrypted, 0600)
 # Encrypted to BACKUP_AGE_RECIPIENTS (public keys, set in .env by install.sh). Once the
@@ -47,6 +48,8 @@ if [[ -f data/audit/audit.db ]]; then
 fi
 [[ -f .env ]] && cp .env "$TMP/b/env"
 [[ -d data/caddy ]] && tar -C data --exclude='caddy/logs' -cf "$TMP/b/caddy.tar" caddy
+# portal branding (live logo/favicon + history); staging = unsaved previews, not needed
+[[ -d data/branding ]] && tar -C data --exclude='branding/staging' -cf "$TMP/b/branding.tar" branding
 {
   echo "created=$(date -Is)"
   echo "host=$(hostname -f 2>/dev/null || hostname)"

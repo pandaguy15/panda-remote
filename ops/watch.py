@@ -49,7 +49,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPORTS = os.path.join(REPO, "docs", "ops-reports")
 STATE_DIR = os.path.expanduser("~/.local/state/panda-remote-watch")
 SEV_ORDER = ["critical", "high", "medium", "low", "info"]
-SERVICES = ("hbbs", "hbbr", "api", "audit", "caddy")
+SERVICES = ("hbbs", "hbbr", "api", "audit", "brand", "caddy")
 TCP_PORTS = (80, 443, 21115, 21116, 21117, 21118, 21119)
 # Log lines that are normal internet noise or expected events, not bugs.
 NOISE = [
@@ -490,7 +490,8 @@ def pending_client_release(F):
         body = fh.read()
     body = re.sub(r"^```.*?^```", "", body, flags=re.M | re.S)  # the template's example heading is not an entry
     entries = re.findall(r"^## (?!Template)(.+)$", body, re.M)
-    open_entries = [e for e in entries if "[released]" not in e.lower() and "[rejected]" not in e.lower()]
+    # marked "[released vX.Y.Z]" or "[rejected]" once Seth decides (see the top of the file)
+    open_entries = [e for e in entries if not re.search(r"\[(released|rejected)\b", e, re.I)]
     if open_entries:
         F.add("medium", "release", "pending-client-release", f"{len(open_entries)} client change(s) waiting for Seth's approval",
               "See docs/PENDING-CLIENT-RELEASE.md.", open_entries, escalate=True, kind="info")

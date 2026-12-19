@@ -390,6 +390,7 @@ prepare_dirs() {
   install -d -m 700 -o 65534 -g 65534 data/audit
   install -d -m 755 data/caddy data/caddy/logs data/caddy-config data/caddy-allow.d
   install -d -m 700 data/deploy data/deploy/releases
+  install -d -m 755 -o 65534 -g 65534 data/branding   # portal logo/favicon (panda-brand), never reset by re-runs
   install -d -m 755 "$REPO_DIR/portal/downloads" "$REPO_DIR/portal/downloads/releases"
   bash scripts/admin-allow.sh >/dev/null 2>&1 || step_warn "ADMIN_ALLOW_CIDRS invalid: admin UI CLOSED until fixed (scripts/admin-allow.sh)"
 }
@@ -471,13 +472,22 @@ accounts() {
   fi
   docker compose up -d audit >/dev/null
   for _ in $(seq 1 20); do docker compose exec -T audit true 2>/dev/null && break; sleep 1; done
-  if docker compose exec -T -e PANDA_SVC_ADMIN_USER=admin -e PANDA_SVC_ADMIN_PASSWORD="$ADMIN_PW" \
-      -e PANDA_SVC_TARGET_PASSWORD="$(env_get PANDA_SVC_ADMIN_PASSWORD)" -e PANDA_OPERATOR=install.sh \
-      audit python3 /app/panda_admin.py bootstrap >/dev/null 2>&1; then
-    step_ok "service account panda-svc ready"
-  else
-    step_fail "panda-svc bootstrap failed (has the admin password been changed in the UI? update ADMIN_PASSWORD in $SECRETS_FILE and re-run)"
-  fi
+  local out="" tries=0
+  # rustdesk-api creates its admin on first start; on a slow first boot a reset can land
+  # before that and be lost, so a NEW install repeats reset + bootstrap a few times.
+  while :; do
+    if out="$(docker compose exec -T -e PANDA_SVC_ADMIN_USER=admin -e PANDA_SVC_ADMIN_PASSWORD="$ADMIN_PW" \
+        -e PANDA_SVC_TARGET_PASSWORD="$(env_get PANDA_SVC_ADMIN_PASSWORD)" -e PANDA_OPERATOR=install.sh \
+        audit python3 /app/panda_admin.py bootstrap 2>&1)"; then
+      step_ok "service account panda-svc ready"; break
+    fi
+    tries=$((tries + 1))
+    if [[ $NEW_ADMIN -eq 1 && $tries -lt 6 ]]; then
+      sleep 5; docker compose exec -T api ./apimain reset-admin-pwd "$ADMIN_PW" >/dev/null 2>&1 || true; continue
+    fi
+    step_fail "panda-svc bootstrap failed: $(tail -n1 <<<"$out" | cut -c1-160) (admin password changed in the UI? update ADMIN_PASSWORD in $SECRETS_FILE and re-run)"
+    break
+  done
   docker compose up -d audit >/dev/null
   write_secrets
 }

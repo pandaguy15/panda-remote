@@ -301,7 +301,45 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_json(code, res)
         self.reply(404, b"not found", "text/plain")
 
+    def internal_post(self):
+        """Events from other Panda containers (panda-brand) on the stack network.
+        Never routed by Caddy; anything that came through a proxy (X-Forwarded-For) or
+        from outside the stack network is refused. Only 'branding' records are accepted."""
+        peer = self.client_address[0]
+        try:
+            inside = ipaddress.ip_address(peer) in TRUST_PROXY
+        except ValueError:
+            inside = False
+        if not inside or self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded"):
+            return self.reply(403, b'{"error":"forbidden"}')
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > MAX_BODY:
+            return self.reply(413, b'{"error":"bad size"}')
+        try:
+            ev = json.loads(self.rfile.read(n))
+        except ValueError:
+            return self.reply(400, b'{"error":"bad json"}')
+        if not isinstance(ev, dict) or ev.get("kind") != "branding":
+            return self.reply(400, b'{"error":"unsupported kind"}')
+
+        def clean(v, depth=0):
+            if isinstance(v, dict) and depth < 2:
+                return {s(k, 40): clean(x, depth + 1) for k, x in list(v.items())[:20]}
+            if isinstance(v, (int, float, bool)) or v is None:
+                return v
+            return s(v, 200)
+        data = clean({k: v for k, v in ev.items() if k != "kind"})
+        try:
+            locked_chain({"received_at": now(), "kind": "branding", "source": "panda-brand", "data": data})
+        except Exception as e:
+            log.error("branding audit record failed: %s", e)
+            return self.reply(500, b'{"error":"audit write failed"}')
+        log.info("branding %s by %s -> %s", data.get("action"), data.get("by"), data.get("version"))
+        return self.reply(200)
+
     def do_POST(self):
+        if self.path == "/internal/event":
+            return self.internal_post()
         if self.path.startswith("/api/panda/"):
             return self.panda_post()
         if self.path in LOGIN_PATHS:

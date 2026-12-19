@@ -28,12 +28,15 @@ privilege and a tamper-evident session log are defaults, not options.
  └──────────────────────────┘               │   /api/panda/*     -> panda-audit  │ forwards     │
             ▲                               │   /api/*           -> rustdesk-api ◀┘             │
             │ remote session                │   /_admin          -> rustdesk-api (IP allowlist) │
-            │ (end-to-end encrypted)        │                                                   │
+            │ (end-to-end encrypted)        │   /brand/*         -> live logo/favicons (?v=)    │
+            │                               │   /_admin/brand    -> panda-brand (IP allowlist)  │
  ┌──────────┴───────────────┐  https 443    │  panda-audit: session log (SQLite + hash-chained  │
  │ Panda Remote Technician  │──────────────▶│   JSONL), unattended enrollment/authorization,    │
  │  sign-in, address book   │  21116/21117  │   notify-on-connect webhooks, RMM hook            │
  └──────────────────────────┘               │  rustdesk-api: technician logins, groups, per-    │
                                             │   client address books (device passwords)         │
+                                            │  panda-brand: portal logo/favicon, changeable at  │
+                                            │   runtime (upload, validate, generate, audit)     │
    GitHub Actions ─ build/sign ─ rsync ────▶│  /downloads (restricted 'pandadeploy' SSH key)    │
                                             │                                                   │
    Ops watcher (Claude Code on Seth's PC)   │  'pandaops' SSH key: forced command panda-ops     │
@@ -74,7 +77,7 @@ client/            RustDesk fork as a patch set (rebase-friendly)
   UPSTREAM           pinned RustDesk tag + commit
   patches/           0001 core hooks, 0002 Flutter UI hooks, 0003 product metadata, 0004 unattended
   overlay/           Panda-only files copied into the tree (src/panda.rs, flutter/lib/panda/*)
-  branding/logo.png  THE logo: replace this one file and rebuild
+  branding/logo.png  THE client logo (every icon comes from it): scripts/set-client-logo.sh
   installer/         MSI customisation (Panda Remote Service) + smoke/ (install/upgrade/uninstall test)
   scripts/           apply.sh, build-steps.sh, docker-build-linux.sh, sign-windows.ps1, …
   docker/            Linux builder image
@@ -133,6 +136,20 @@ cp client/panda.env.example client/panda.env   # fill in server + key
 client/scripts/docker-build-linux.sh           # -> dist/panda-remote-support-<ver>-linux-x86_64.tar.gz
 ```
 
+## Branding
+
+Two logos, changed two ways (details: [docs/branding.md](docs/branding.md)):
+
+- **Portal logo and favicon**: any time, no code change, no deploy. Admin page
+  `https://remote.pandatechs.com/_admin/brand/` (office IP + admin/technician sign-in), or
+  `sudo server/scripts/panda-admin.sh branding set-logo FILE | set-favicon FILE | reset`. PNG, SVG
+  (sanitized) or ICO. Every favicon size, the web manifest and the social-preview image are
+  generated from one upload and live at once. Every change is in the audit log.
+- **Client program logo**: compiled into the programs. `client/scripts/set-client-logo.sh FILE`
+  regenerates every icon (exe, tray, MSI, macOS, Linux, in-app) for review and queues a
+  **client release** in `docs/PENDING-CLIENT-RELEASE.md`. It goes out only when Seth tags it.
+  The admin page shows which logo the published client has, so you can see when the two differ.
+
 ## Documentation
 
 | Guide | |
@@ -149,6 +166,8 @@ client/scripts/docker-build-linux.sh           # -> dist/panda-remote-support-<v
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common problems |
 | [docs/security.md](docs/security.md) | Security model and hardening decisions |
 | [docs/SETH-CHECKLIST.md](docs/SETH-CHECKLIST.md) | **What Seth must do** before go-live |
+| [docs/production.md](docs/production.md) | What is deployed: server, versions, where credentials, keys and backups live (no secret values) |
+| [docs/branding.md](docs/branding.md) | Portal logo/favicon (runtime, admin page) vs client logo (build time) |
 
 ## License
 

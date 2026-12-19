@@ -24,6 +24,13 @@
 
 # Admin routes, used by the allowlist snippet and by the loopback listener.
 (panda_admin_routes) {
+	# portal branding page (panda-brand: own sign-in through the guarded admin login)
+	handle /_admin/brand* {
+		request_body {
+			max_size 8MB
+		}
+		reverse_proxy brand:8080
+	}
 	handle /api/admin/login {
 		reverse_proxy audit:8080
 	}
@@ -78,6 +85,30 @@
 		reverse_proxy api:21114
 	}
 
+	# --- Branding (logo, favicons, manifest, social image) -------------------------
+	# Served from data/branding/current (panda-brand). Pages reference /brand/X?v=<version>,
+	# so a versioned URL never changes content (cached for a year) and a new upload gets a
+	# new URL at once. Missing set (first seconds of a fresh install): repo defaults.
+	handle_path /brand/* {
+		root * /srv/branding/current
+		header X-Content-Type-Options "nosniff"
+		header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+		@versioned expression {query.v} != ""
+		header @versioned Cache-Control "public, max-age=31536000, immutable"
+		header ?Cache-Control "no-cache"
+		@private path /src-* /state.json /build.json /v /logo-file /on-dark
+		respond @private 404
+		@missing not file
+		handle @missing {
+			root * /srv/portal/assets
+			@logo path /logo.png /logo.svg
+			rewrite @logo /logo.png
+			rewrite * /favicon.png
+			file_server
+		}
+		file_server
+	}
+
 	# --- Downloads ----------------------------------------------------------------
 	handle /downloads/* {
 		root * /srv/portal
@@ -95,7 +126,14 @@
 		respond @excluded 404
 		header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 		header /assets/* Cache-Control "public, max-age=86400"
+		header /*.html Cache-Control "no-cache"
+		header / Cache-Control "no-cache"
 		try_files {path} {path}/ /index.html
+		# portal pages read the live branding version, logo file name and badge flag
+		templates {
+			mime text/html
+			root /srv/branding/current
+		}
 		file_server
 	}
 

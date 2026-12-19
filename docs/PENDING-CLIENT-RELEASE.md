@@ -35,3 +35,20 @@ Copy this block for each change.
 ```
 
 <!-- Open entries go below this line, newest first. -->
+
+## 2026-12-18 client icons: tray icon + installer images from the Panda logo; logo tracking
+
+- Why: building the client-logo path (portal branding request) showed that
+  `make-icons.py` never regenerated `res/tray-icon.ico`, the Windows/Linux tray icon
+  (compiled in by `src/tray.rs`), so the tray still showed the upstream icon. The MSI
+  also used WiX's default banner/dialog artwork.
+- Commits: on feat/portal-branding (merged to main with server-v0.8.0)
+- Affects: all editions (tray icon); Service MSI (installer banner 493x58 and dialog 493x312)
+- Also: `client/scripts/set-client-logo.sh` (one command to change the client logo) and
+  `stage-release.py` now records the client logo in the release's manifest.json, so the
+  portal branding page can show it. Neither changes the program.
+- Tests: set-client-logo.sh on a test SVG regenerated all 18 icons (contact sheet checked);
+  brand unit test checks the manifest record; Linux build uses the same make-icons.py
+- Not tested: the tray icon and MSI dialogs on Windows (CI dry run + spare PC)
+- Risk / rollback: cosmetic; revert client/scripts/make-icons.py
+

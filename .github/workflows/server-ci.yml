@@ -2,7 +2,7 @@
 name: Server & portal checks
 on:
   push:
-    paths: ["server/**", "portal/**", "ops/**", ".github/workflows/server-ci.yml"]
+    paths: ["server/**", "portal/**", "ops/**", "client/branding/**", "client/scripts/*logo*", ".github/workflows/server-ci.yml"]
   pull_request:
     paths: ["server/**", "portal/**", "ops/**"]
 permissions:
@@ -29,6 +29,8 @@ jobs:
         run: python3 -m py_compile server/audit/*.py server/tests/*.py server/ops/*.py server/ops/panda-ops ops/*.py portal/scripts/*.py client/scripts/*.py client/installer/*.py
       - name: unit tests (ops wrapper sanitizing + argument checks, watcher logic)
         run: python3 -m unittest discover -s server/tests -p 'test_*_unit.py' -v
+      - name: branding unit tests (upload validation, SVG sanitizing, asset sets; panda-brand image)
+        run: server/tests/run-brand-unit.sh
       - name: patch set applies to pinned upstream
         run: |
           sudo apt-get install -y python3-pil
