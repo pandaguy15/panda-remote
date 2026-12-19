@@ -91,7 +91,7 @@ function ServiceRunning { $s = Get-Service $Svc -ErrorAction SilentlyContinue; r
 Section "install $OldVersion (silent, SITE + ENROLL_TOKEN)"
 $rc = Msi "/i" $Old (Join-Path $Logs "1-install.log") @("SITE=$Site", "ENROLL_TOKEN=$Token")
 Check ($rc -eq 0 -or $rc -eq 3010) "msiexec /i exit code $rc"
-$il = Get-Content -Raw -Encoding Unicode (Join-Path $Logs "1-install.log") -ErrorAction SilentlyContinue
+$il = Get-Content -Raw (Join-Path $Logs "1-install.log") -ErrorAction SilentlyContinue
 Check ($il -and -not $il.Contains($Token)) "ENROLL_TOKEN hidden in the verbose MSI log (Hidden=yes)"
 Check (WaitFor { ServiceRunning } 90) "service '$Svc' registered and running"
 $s = Get-CimInstance Win32_Service -Filter "Name='$Svc'" -ErrorAction SilentlyContinue
