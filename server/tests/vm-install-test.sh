@@ -177,6 +177,18 @@ check "branding kept across a manual rollback" brand_live
 check "deploy log records every outcome" vm 'cd /opt/panda-remote/server/data/deploy && for r in refused deployed rolled-back deferred; do grep -q "\"result\": \"$r\"" deploy-log.jsonl || exit 1; done'
 check "snapshots capped at 3" vm '[[ $(find /opt/panda-remote/server/data/deploy/releases -mindepth 1 -maxdepth 1 -type d | wc -l) -le 3 ]]'
 
+echo "==> a release that adds a service (the deployer reads the new compose file)"
+vm 'cd /opt/panda-remote && H=$(git rev-parse HEAD) && git checkout -q --detach t-ok4 && git checkout -q -b s5 &&
+  sed -i "/^services:/a\  canary:\n    image: busybox:1.36\n    container_name: panda-canary\n    command: [sleep, infinity]\n    restart: unless-stopped" server/docker-compose.yml &&
+  git commit -qam svc && git tag t-svc && git checkout -q --detach $H && git branch -q -D s5'
+out="$(ops deploy t-svc </dev/null 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && ok "deploy of a release with a new service" || bad "new-service deploy (rc=$rc)" "$out"
+check "the new service was started" vm '[[ "$(docker inspect -f "{{.State.Status}}" panda-canary 2>/dev/null)" == running ]]'
+out="$(ops rollback --reason test </dev/null 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && ok "rollback from it" || bad "rollback from new-service release (rc=$rc)" "$out"
+check "rollback removed the service the old version lacks" vm '! docker inspect panda-canary >/dev/null 2>&1'
+check "after that rollback: stack healthy" ops smoke
+
 echo "==> uninstall / reset"
 key="$(vm 'sha256sum /opt/panda-remote/server/data/keys/id_ed25519 | cut -c1-64')"
 out="$(vm 'cd /opt/panda-remote/server && CONFIRM=nope NONINTERACTIVE=1 ./install.sh --uninstall' 2>&1)"
