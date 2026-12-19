@@ -4,13 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Source code &amp; license — Panda Remote</title>
-  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  {{- /* Branding is live-editable (panda-brand). Caddy renders this page as a template:
+         v = live branding version (cache-busting), logo-file = logo.png|logo.svg. */ -}}
+  {{- $v := "" }}{{ if fileExists "v" }}{{ $v = include "v" }}{{ end }}
+  {{- $logo := "logo.png" }}{{ if fileExists "logo-file" }}{{ $logo = include "logo-file" }}{{ end }}
+  {{- $dark := fileExists "on-dark" }}
+  <link rel="icon" href="/brand/favicon.ico?v={{$v}}" sizes="48x48">
+  <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png?v={{$v}}">
+  <link rel="icon" type="image/png" sizes="16x16" href="/brand/favicon-16.png?v={{$v}}">
+  <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v={{$v}}">
+  <link rel="manifest" href="/brand/site.webmanifest?v={{$v}}">
+  <meta name="theme-color" content="#DD3333">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Panda Technologies">
+  <meta property="og:title" content="Panda Remote — source code and license">
+  <meta property="og:description" content="Source code and license (AGPL-3.0) of Panda Remote, based on RustDesk.">
+  <meta property="og:url" content="https://{{env "PANDA_DOMAIN"}}/source.html">
+  <meta property="og:image" content="https://{{env "PANDA_DOMAIN"}}/brand/og-image.png?v={{$v}}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="top">
     <div class="wrap brand">
-      <img src="/assets/logo.png" width="40" height="40" alt="">
+      <img class="logo{{if $dark}} on-dark{{end}}" src="/brand/{{$logo}}?v={{$v}}" height="40" alt="Panda Technologies">
       <span><strong>Panda Remote</strong></span>
       <a class="by" href="/">← Download</a>
     </div>

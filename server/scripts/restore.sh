@@ -62,7 +62,7 @@ rm -rf data/keys; install -d -m 700 data/keys
 cp -a "$TMP/keys/." data/keys/; chmod 600 data/keys/id_ed25519; chmod 644 data/keys/id_ed25519.pub
 
 if [[ $KEYS_ONLY -eq 0 ]]; then
-  for d in api audit caddy; do [[ -d data/$d ]] && cp -a "data/$d" "data.pre-restore-$TS/$d"; done
+  for d in api audit caddy branding; do [[ -d data/$d ]] && cp -a "data/$d" "data.pre-restore-$TS/$d"; done
   if [[ -f "$TMP/rustdeskapi.db" ]]; then
     install -d -m 750 -o root -g 65534 data/api
     rm -f data/api/rustdeskapi.db data/api/rustdeskapi.db-wal data/api/rustdeskapi.db-shm
@@ -74,6 +74,7 @@ if [[ $KEYS_ONLY -eq 0 ]]; then
     cp -a "$TMP/audit/." data/audit/; chown -R 65534:65534 data/audit
   fi
   [[ -f "$TMP/caddy.tar" ]] && { rm -rf data/caddy; tar -C data -xf "$TMP/caddy.tar"; install -d -m 755 data/caddy/logs; }
+  [[ -f "$TMP/branding.tar" ]] && { rm -rf data/branding; tar -C data -xf "$TMP/branding.tar"; chown -R 65534:65534 data/branding; }
 fi
 if [[ -f "$TMP/env" ]]; then
   if [[ $WITH_ENV -eq 1 ]]; then

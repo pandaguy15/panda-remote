@@ -390,6 +390,7 @@ prepare_dirs() {
   install -d -m 700 -o 65534 -g 65534 data/audit
   install -d -m 755 data/caddy data/caddy/logs data/caddy-config data/caddy-allow.d
   install -d -m 700 data/deploy data/deploy/releases
+  install -d -m 755 -o 65534 -g 65534 data/branding   # portal logo/favicon (panda-brand), never reset by re-runs
   install -d -m 755 "$REPO_DIR/portal/downloads" "$REPO_DIR/portal/downloads/releases"
   bash scripts/admin-allow.sh >/dev/null 2>&1 || step_warn "ADMIN_ALLOW_CIDRS invalid: admin UI CLOSED until fixed (scripts/admin-allow.sh)"
 }

@@ -49,7 +49,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPORTS = os.path.join(REPO, "docs", "ops-reports")
 STATE_DIR = os.path.expanduser("~/.local/state/panda-remote-watch")
 SEV_ORDER = ["critical", "high", "medium", "low", "info"]
-SERVICES = ("hbbs", "hbbr", "api", "audit", "caddy")
+SERVICES = ("hbbs", "hbbr", "api", "audit", "brand", "caddy")
 TCP_PORTS = (80, 443, 21115, 21116, 21117, 21118, 21119)
 # Log lines that are normal internet noise or expected events, not bugs.
 NOISE = [

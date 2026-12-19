@@ -126,6 +126,20 @@ check "ops: key refused from other addresses" vm '! ssh -i /root/ops_key -o Batc
 check "ops: port forwarding refused" vm 'timeout 20 ssh -i /root/ops_key -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L 9999:127.0.0.1:8081 pandaops@localhost & sleep 3; ! curl -fsS -m 3 http://127.0.0.1:9999/ >/dev/null 2>&1; r=$?; kill %1 2>/dev/null; exit $r'
 out="$(ops logs api --lines 50)"; ! grep -qE '\b(203\.0\.113|10\.|192\.168\.)[0-9.]*\b' <<<"$out" && ok "ops: logs sanitized (no raw public IPs)" || bad "ops logs sanitizing" "$out"
 
+echo "==> portal branding (set before deploys; must survive deploy, auto-rollback, rollback)"
+vm 'python3 - <<"PY2"
+import struct, zlib
+def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+w, h = 240, 80
+row = b"\0" + bytes((10, 90, 200, 255)) * w
+open("/root/vm-logo.png", "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b""))
+PY2' >/dev/null
+check "branding: CLI set-logo" vm 'cd /opt/panda-remote/server && SUDO_USER=seth scripts/panda-admin.sh branding set-logo /root/vm-logo.png | grep -q "is live"'
+BV="$(vm 'cat /opt/panda-remote/server/data/branding/current/v')"
+brand_live() { vm "[[ \"\$(cat /opt/panda-remote/server/data/branding/current/v)\" == $BV ]] && curl -sk --resolve remote.example.test:443:127.0.0.1 https://remote.example.test/ | grep -q 'favicon.ico?v=$BV'"; }
+check "branding: portal shows the new version" brand_live
+check "branding: change in the audit log" vm 'grep -h "\"branding\"" /opt/panda-remote/server/data/audit/events-*.jsonl | grep -q "\"by\": \"seth\""'
+
 echo "==> deploy / rollback through the watcher"
 vm 'cd /opt/panda-remote && B=$(git rev-parse HEAD)
   git checkout -q -b s1; echo "# t" >> server/install.sh; git commit -qam prot; git tag t-prot; git checkout -q --detach $B
@@ -138,9 +152,11 @@ out="$(ops deploy t-prot </dev/null 2>&1)"; rc=$?
 out="$(ops deploy t-ok </dev/null 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] && ok "watcher deploy of a good change" || bad "good deploy (rc=$rc)" "$out"
 check "new portal is live" vm 'curl -sk --resolve remote.example.test:443:127.0.0.1 https://remote.example.test/ | grep -q t-ok'
+check "branding kept across a deploy" brand_live
 out="$(ops deploy t-bad </dev/null 2>&1)"; rc=$?
 [[ $rc -eq 1 ]] && grep -q "rolled back" <<<"$out" && ok "broken change rolled back automatically" || bad "auto-rollback (rc=$rc)" "$out"
 check "after rollback: previous version healthy" ops smoke
+check "branding kept across an automatic rollback" brand_live
 check "after rollback: hbbr has the old command" vm '[[ "$(docker inspect -f "{{.Config.Cmd}}" panda-hbbr)" == "[hbbr -k _]" ]]'
 vm "sqlite3 /opt/panda-remote/server/data/audit/audit.db \"INSERT INTO sessions(device_id,conn_id,mode,opened_at,authorized_at) VALUES('vmtest',1,'attended',strftime('%Y-%m-%dT%H:%M:%S+00:00','now'),strftime('%Y-%m-%dT%H:%M:%S+00:00','now'))\""
 out="$(ops deploy t-ok4 </dev/null 2>&1)"; rc=$?
@@ -150,6 +166,7 @@ out="$(ops deploy t-ok4 --security </dev/null 2>&1)"; rc=$?
 vm "sqlite3 /opt/panda-remote/server/data/audit/audit.db \"DELETE FROM sessions WHERE device_id='vmtest'\""
 out="$(ops rollback --reason test </dev/null 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] && vm 'cd /opt/panda-remote && [[ "$(git rev-parse HEAD)" == "$(git rev-parse t-ok)" ]]' && ok "watcher rollback to the previous version" || bad "rollback (rc=$rc)" "$out"
+check "branding kept across a manual rollback" brand_live
 check "deploy log records every outcome" vm 'cd /opt/panda-remote/server/data/deploy && for r in refused deployed rolled-back deferred; do grep -q "\"result\": \"$r\"" deploy-log.jsonl || exit 1; done'
 check "snapshots capped at 3" vm '[[ $(find /opt/panda-remote/server/data/deploy/releases -mindepth 1 -maxdepth 1 -type d | wc -l) -le 3 ]]'
 
@@ -160,6 +177,7 @@ out="$(vm 'cd /opt/panda-remote/server && CONFIRM=nope NONINTERACTIVE=1 ./instal
 out="$(vm 'cd /opt/panda-remote/server && CONFIRM="UNINSTALL remote.example.test" NONINTERACTIVE=1 ./install.sh --uninstall' 2>&1 | plain)"
 grep -q "^Uninstalled" <<<"$out" && ok "uninstall" || bad "uninstall" "$out"
 check "uninstall: backup taken first" vm 'ls /var/backups/panda-remote | grep -q pre-uninstall'
+check "uninstall backup contains the branding set" vm 'f=$(ls -t /var/backups/panda-remote/*pre-uninstall*.tar.age | head -1); age -d -i /root/panda-remote-backup-key.txt "$f" | tar -tf - | grep -q branding.tar'
 check "uninstall: stack, ops user, sudoers, units removed" vm '[[ $(docker ps -q | wc -l) == 0 ]] && ! id pandaops 2>/dev/null && [[ ! -e /etc/sudoers.d/panda-remote-ops && ! -e /usr/local/sbin/panda-ops ]] && ! ls /etc/systemd/system/panda-remote-* 2>/dev/null'
 [[ "$(vm 'sha256sum /opt/panda-remote/server/data/keys/id_ed25519 | cut -c1-64')" == "$key" ]] && ok "uninstall: server key kept" || bad "uninstall touched the key"
 out="$(install_as_seth "203.0.113.10/32")"

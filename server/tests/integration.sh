@@ -73,9 +73,9 @@ services:
       panda:
         ipv4_address: 172.31.250.10
 YML
-mkdir -p data/keys data/api data/audit data/caddy/logs data/caddy-config data/caddy-allow.d data/deploy ../portal/downloads/releases
+mkdir -p data/keys data/api data/audit data/caddy/logs data/caddy-config data/caddy-allow.d data/deploy data/branding ../portal/downloads/releases
 docker run --rm -v "$WORK/server/data:/d" alpine:3.20 sh -c \
-  'chmod 700 /d/keys; chown root:65534 /d/api; chmod 750 /d/api; chown 65534:65534 /d/audit; chmod 700 /d/audit'
+  'chmod 700 /d/keys; chown root:65534 /d/api; chmod 750 /d/api; chown 65534:65534 /d/audit; chmod 700 /d/audit; chown 65534:65534 /d/branding'
 
 echo "==> starting stack (project $P)"
 dc up -d --quiet-pull >/dev/null
@@ -84,9 +84,18 @@ for _ in $(seq 1 60); do [[ -s data/keys/id_ed25519.pub ]] && break; sleep 1; do
 dc restart api >/dev/null
 sleep 4
 ADMIN_PW="$(python3 -c 'import secrets; print("Ad-" + secrets.token_urlsafe(12))')"; export ADMIN_PW
-for _ in $(seq 1 20); do dc exec -T api ./apimain reset-admin-pwd "$ADMIN_PW" >/dev/null 2>&1 && break; sleep 1; done
-dc exec -T -e PANDA_SVC_ADMIN_USER=admin -e PANDA_SVC_ADMIN_PASSWORD="$ADMIN_PW" \
-  -e PANDA_SVC_TARGET_PASSWORD="$SVC_PW" -e PANDA_OPERATOR=integration audit python3 /app/panda_admin.py bootstrap
+# rustdesk-api creates its admin on first start; a reset that lands before that is lost,
+# so repeat reset + bootstrap until the sign-in works.
+boot_ok=0
+for _ in $(seq 1 10); do
+  for _ in $(seq 1 20); do dc exec -T api ./apimain reset-admin-pwd "$ADMIN_PW" >/dev/null 2>&1 && break; sleep 1; done
+  if dc exec -T -e PANDA_SVC_ADMIN_USER=admin -e PANDA_SVC_ADMIN_PASSWORD="$ADMIN_PW" \
+      -e PANDA_SVC_TARGET_PASSWORD="$SVC_PW" -e PANDA_OPERATOR=integration audit python3 /app/panda_admin.py bootstrap >/dev/null 2>&1; then
+    boot_ok=1; break
+  fi
+  sleep 3
+done
+[[ $boot_ok -eq 1 ]] || die "bootstrap (panda-svc account) failed"
 dc up -d audit >/dev/null
 
 echo "==> probes"

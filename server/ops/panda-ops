@@ -40,7 +40,7 @@ import time
 SELF = "/usr/local/sbin/panda-ops"
 CONF = "/etc/panda-remote/ops.conf"
 SALT_FILE = "/etc/panda-remote/ops-salt"
-SERVICES = ("hbbs", "hbbr", "api", "audit", "caddy")
+SERVICES = ("hbbs", "hbbr", "api", "audit", "brand", "caddy")
 UNIT_RE = re.compile(r"^(panda-remote-[a-z0-9-]+\.(service|timer)|docker\.service)$")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 SINCE_RE = re.compile(r"^\d{1,4}[mhd]$")
