@@ -31,7 +31,6 @@ PANDA_WXS = r'''<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
 
 		<Property Id="SITE" Secure="yes" />
 		<Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
-		<Property Id="MsiHiddenProperties" Value="ENROLL_TOKEN" />
 
 		<Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR (SITE AND ENROLL_TOKEN)"
 			Message="Panda Remote Service needs SITE and ENROLL_TOKEN. Example: msiexec /i PandaRemoteService.msi /qn SITE=acme-isd ENROLL_TOKEN=pe_... (ask Panda Technologies for a token)" />
