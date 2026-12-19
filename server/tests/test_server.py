@@ -425,9 +425,27 @@ def t_smoke_connect():
     check("smoke_connect fails with the wrong server key", r.returncode != 0, r.stdout[-300:])
 
 
+def t_technicians():
+    section("technician accounts (panda-admin group add / tech add)")
+    r = admin("group", "add", "techs-it", check=False)
+    check("group add creates the group", r.returncode == 0 and "created" in r.stdout, r.stdout + r.stderr)
+    check("group add is idempotent", "already exists" in admin("group", "add", "techs-it").stdout)
+    pw = "It-" + secrets.token_urlsafe(12)
+    r = sh(["docker", "exec", "-i", "-e", "PANDA_OPERATOR=integration", "panda-audit", "python3", "/app/panda_admin.py",
+            "tech", "add", "it-tech", "--group", "techs-it"], pw, check=False)
+    check("tech add creates the user", r.returncode == 0, r.stdout + r.stderr)
+    check("tech add never prints the password", pw not in r.stdout + r.stderr)
+    r = sh(["docker", "exec", "-i", "panda-audit", "python3", "/app/panda_admin.py", "tech", "add", "it-tech2",
+            "--group", "techs-it"], "short", check=False)
+    check("tech add refuses a short password", r.returncode != 0)
+    out = login(205, "it-tech", pw)
+    check("new technician can sign in", out["status"] == 200 and bool((out["json"] or {}).get("access_token")), str(out)[:300])
+    check("tech add is in the audit log", in_audit("print(open(sorted(__import__('glob').glob('/data/events-*.jsonl'))[-1]).read().count('tech-add'))").strip() != "0")
+
+
 def main():
     tests = [t_smoke_connect, t_portal, t_admin_allowlist, t_breakglass, t_validator, t_login_guard, t_enrollment,
-             t_revocation, t_audit_chain, t_backup_restore, t_portal_release]
+             t_revocation, t_technicians, t_audit_chain, t_backup_restore, t_portal_release]
     only = os.environ.get("ONLY")
     for t in tests:
         if only and only not in t.__name__:
