@@ -44,7 +44,8 @@ linux() {
   else
     bridge
   fi
-  echo "==> cargo build ($CARGO_FEATURES) edition=$PANDA_EDITION"
+  "$(dirname "${BASH_SOURCE[0]}")/stamp-version.sh" . "${PANDA_VERSION:-0.0.0}"
+  echo "==> cargo build ($CARGO_FEATURES) edition=$PANDA_EDITION version=$PANDA_VERSION"
   cargo build --locked --lib --release --features "${CARGO_FEATURES:-flutter}"
   patch_flutter_sdk
   echo "==> flutter build linux"

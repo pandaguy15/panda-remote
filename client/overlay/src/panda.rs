@@ -13,6 +13,10 @@
 //!   PANDA_RENDEZVOUS_SERVER  e.g. remote.pandatechs.com
 //!   PANDA_RS_PUB_KEY         contents of the server's id_ed25519.pub
 //!   PANDA_API_SERVER         e.g. https://remote.pandatechs.com
+//!   PANDA_VERSION            Panda Remote release, e.g. 1.0.0 (CI: the git tag). Shown in
+//!                            the UI footer and sent with enrollment/authorization.
+//!                            crate::VERSION (upstream's 1.5.x) is NOT changed: peers
+//!                            use it for protocol negotiation.
 //!
 //! Editions:
 //!   support     "Panda Remote Support"  attended, run-once, one-time password AND an
@@ -43,6 +47,16 @@ pub const EDITION: &str = or_empty(option_env!("PANDA_EDITION"));
 const RENDEZVOUS_SERVER: &str = or_empty(option_env!("PANDA_RENDEZVOUS_SERVER"));
 const RS_PUB_KEY: &str = or_empty(option_env!("PANDA_RS_PUB_KEY"));
 const API_SERVER: &str = or_empty(option_env!("PANDA_API_SERVER"));
+const PANDA_VERSION: &str = or_empty(option_env!("PANDA_VERSION"));
+
+/// Panda Remote release shown to people ("1.0.0"); upstream's version if not set.
+pub fn version() -> &'static str {
+    if PANDA_VERSION.is_empty() {
+        crate::VERSION
+    } else {
+        PANDA_VERSION
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edition {
@@ -284,6 +298,7 @@ pub fn apply() -> bool {
         let mut h = config::HARD_SETTINGS.write().unwrap();
         h.insert("panda-edition".to_owned(), EDITION.to_owned());
         h.insert("panda-mode".to_owned(), mode().to_owned());
+        h.insert("panda-version".to_owned(), version().to_owned());
         match e {
             Edition::Support => {
                 h.insert("conn-type".to_owned(), "incoming".to_owned());
@@ -453,6 +468,7 @@ pub async fn authorize_unattended(peer_id: &str, peer_name: &str) -> Authorizati
         "device_token": token,
         "peer_id": peer_id,
         "peer_name": peer_name,
+        "version": version(),
     });
     let Some(v) = post_json("/api/panda/authorize", body, "").await else {
         return deny("Panda Remote server unreachable; unattended access refused");
@@ -572,6 +588,9 @@ fn set_device_password(pw: &str) -> bool {
 
 async fn enroll_once() -> Result<bool, String> {
     if !Config::get_option(DEVICE_TOKEN_KEY).is_empty() {
+        // Already enrolled (e.g. an MSI upgrade re-ran with SITE/ENROLL_TOKEN): keep the
+        // existing enrollment and password, and do not leave the token in the registry.
+        clear_enrollment_token();
         return Ok(true);
     }
     let Some((site, token)) = read_enrollment() else {
@@ -588,7 +607,7 @@ async fn enroll_once() -> Result<bool, String> {
     let body = serde_json::json!({
         "enroll_token": token, "site": site, "id": id, "password": pw,
         "hostname": crate::common::hostname(), "platform": std::env::consts::OS,
-        "version": crate::VERSION, "uuid": crate::encode64(hbb_common::get_uuid()),
+        "version": version(), "uuid": crate::encode64(hbb_common::get_uuid()),
     });
     let v = post_json("/api/panda/enroll", body, "")
         .await
@@ -638,25 +657,33 @@ pub fn on_server_start() {
 
 /// Panda command-line verbs, handled before upstream's (core_main.rs hook).
 /// Returns Some(exit code) when handled.
-///   --panda-unenroll   (MSI uninstall, elevated) tell the server to revoke this device
-///   --panda-status     print edition / enrollment state
+///   --panda-unenroll [--purge]  (MSI uninstall, SYSTEM) tell the server this device is
+///                     gone; --purge also deletes the service's local state (config,
+///                     policy) so nothing is left behind
+///   --panda-status     print edition / version / enrollment state (one line, key=value)
 pub fn handle_cli() -> Option<i32> {
     let arg = std::env::args().nth(1)?;
     match arg.as_str() {
         "--panda-status" if is_panda() => {
             println!(
-                "edition={} mode={} id={} enrolled={} site={}",
+                "edition={} version={} mode={} id={} enrolled={} site={} password_fp={}",
                 EDITION,
+                version(),
                 mode(),
                 Config::get_id(),
                 !Config::get_option(DEVICE_TOKEN_KEY).is_empty(),
-                policy().site
+                policy().site,
+                password_fingerprint()
             );
             Some(0)
         }
         "--panda-unenroll" if edition() == Edition::Service => {
+            let purge = std::env::args().any(|a| a == "--purge");
             let token = Config::get_option(DEVICE_TOKEN_KEY);
             if token.is_empty() {
+                if purge {
+                    purge_local_state();
+                }
                 return Some(0);
             }
             let body = serde_json::json!({ "device_id": Config::get_id(), "device_token": token });
@@ -670,9 +697,85 @@ pub fn handle_cli() -> Option<i32> {
             let _ = set_device_password(&random_password()); // forget the shared one
             let _ = std::fs::remove_file(policy_path());
             println!("unenroll {}", if ok { "ok" } else { "failed (revoke in panda-admin)" });
+            if purge {
+                purge_local_state();
+            }
             Some(0)
         }
         _ => None,
+    }
+}
+
+/// Short, non-reversible fingerprint of the stored device password: lets a technician
+/// (or the CI smoke test) confirm an upgrade kept the password without revealing it.
+fn password_fingerprint() -> String {
+    use hbb_common::sha2::{Digest, Sha256};
+    let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
+    if storage.is_empty() {
+        return "none".to_owned();
+    }
+    let h = Sha256::digest(format!("{}\n{}", salt, storage).as_bytes());
+    h.iter().take(6).map(|b| format!("{:02x}", b)).collect()
+}
+
+/// Uninstall (not upgrade): stop the service and delete what it kept outside the install
+/// folder: its config directory (ID, device token, device password) and the policy
+/// directory. Directory names are checked before anything is removed.
+fn purge_local_state() {
+    #[cfg(windows)]
+    {
+        let svc = app_name();
+        let _ = std::process::Command::new("sc").args(["stop", svc]).output();
+        for _ in 0..20 {
+            let q = std::process::Command::new("sc").args(["query", svc]).output();
+            match q {
+                Ok(o) if String::from_utf8_lossy(&o.stdout).contains("RUNNING")
+                    || String::from_utf8_lossy(&o.stdout).contains("STOP_PENDING") =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(500))
+                }
+                _ => break,
+            }
+        }
+        // Enrollment / install-state keys: Windows Installer removes the values it wrote
+        // but can leave the empty HKLM\SOFTWARE\PandaRemote tree behind.
+        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+        match RegKey::predef(HKEY_LOCAL_MACHINE).delete_subkey_all("SOFTWARE\\PandaRemote") {
+            Ok(_) => println!("removed HKLM\\SOFTWARE\\PandaRemote"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => println!("could not remove HKLM\\SOFTWARE\\PandaRemote: {}", e),
+        }
+    }
+    let mut dirs = Vec::new();
+    // Windows: %APPDATA%\PandaRemote\config -> remove %APPDATA%\PandaRemote (for the
+    // service: ...\ServiceProfiles\LocalService\AppData\Roaming\PandaRemote).
+    // Elsewhere the config dir is the app dir itself (~/.config/pandaremote).
+    #[cfg(windows)]
+    {
+        if let Some(d) = Config::path("").parent() {
+            dirs.push(d.to_path_buf());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        dirs.push(Config::path(""));
+    }
+    if let Some(d) = policy_path().parent() {
+        dirs.push(d.to_path_buf()); // ProgramData\PandaRemote, /etc/panda-remote
+    }
+    for d in dirs {
+        let name = d.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+        let ok = [app_name().to_owned(), app_name().to_lowercase(), "PandaRemote".into(), "panda-remote".into()]
+            .contains(&name);
+        if !ok {
+            log::warn!("Panda: purge skipped unexpected directory {:?}", d);
+            continue;
+        }
+        match std::fs::remove_dir_all(&d) {
+            Ok(_) => println!("removed {}", d.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => println!("could not remove {}: {}", d.display(), e),
+        }
     }
 }
 

@@ -6,7 +6,7 @@ Subject: [PATCH] panda: Flutter UI hooks (Panda screen, red theme, titles, CM
 
 
 diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
-index ec7ab98..71c87c3 100644
+index ec7ab98..60a13a2 100644
 --- a/flutter/lib/common.dart
 +++ b/flutter/lib/common.dart
 @@ -46,6 +46,7 @@ import 'package:flutter_hbb/native/win32.dart'
@@ -47,7 +47,7 @@ index ec7ab98..71c87c3 100644
 -  final name = bind.mainGetAppNameSync();
 +  // Panda Remote: human display name instead of the internal (space-free) app name.
 +  final name =
-+      PandaBrand.isPanda ? PandaBrand.displayName : bind.mainGetAppNameSync();
++      PandaBrand.isPanda ? PandaBrand.windowTitle : bind.mainGetAppNameSync();
    switch (overrideType ?? kWindowType) {
      case WindowType.Main:
        return name;

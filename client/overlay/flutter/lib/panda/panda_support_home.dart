@@ -278,11 +278,15 @@ class _PandaSupportHomeState extends State<PandaSupportHome> {
   Widget _footer() => Column(children: [
         _supportLink(),
         const SizedBox(height: 4),
-        InkWell(
-          onTap: _showLicenses,
-          child: const Text('Open-source licenses',
-              style: TextStyle(fontSize: 10, color: PandaBrand.muted)),
-        ),
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Text('v${PandaBrand.version}  \u00b7  ',
+              style: const TextStyle(fontSize: 10, color: PandaBrand.muted)),
+          InkWell(
+            onTap: _showLicenses,
+            child: const Text('Open-source licenses',
+                style: TextStyle(fontSize: 10, color: PandaBrand.muted)),
+          ),
+        ]),
       ]);
 
   Widget _supportLink() => Center(
