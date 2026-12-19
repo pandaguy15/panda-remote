@@ -466,6 +466,7 @@ jobs:
         with: { path: artifacts }
       - name: Stage release
         run: |
+          python3 -m pip install --user -q pillow   # records the client logo in manifest.json
           rm -rf artifacts/bridge artifacts/msi-smoke artifacts/msi-smoke-logs
           python3 portal/scripts/stage-release.py artifacts "$VERSION" bundle
       - name: Verify release + portal links

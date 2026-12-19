@@ -52,3 +52,6 @@ panda-ops
 ops.env
 *.bundle
 server/data.reset-*/
+
+# set-client-logo.sh previews (regenerated; the build makes its own)
+client/branding/preview/

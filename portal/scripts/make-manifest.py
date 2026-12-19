@@ -34,7 +34,7 @@ def sha256(path):
     return h.hexdigest()
 
 
-def write_manifest(d, version):
+def write_manifest(d, version, extra=None):
     files = []
     for name in sorted(os.listdir(d)):
         path = os.path.join(d, name)
@@ -50,6 +50,7 @@ def write_manifest(d, version):
             "version": version,
             "published": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "files": files,
+            **(extra or {}),
         }, f, indent=2)
     return files
 

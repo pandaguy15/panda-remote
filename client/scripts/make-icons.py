@@ -14,7 +14,7 @@ from PIL import Image
 src, tree = sys.argv[1], sys.argv[2]
 logo = Image.open(src).convert("RGBA")
 if logo.width != logo.height:
-    sys.exit(f"logo must be square, got {logo.size}")
+    sys.exit(f"logo must be square, got {logo.size} (client/scripts/set-client-logo.sh pads it for you)")
 if logo.width < 512:
     print(f"warning: logo is only {logo.width}px; 1024px+ recommended", file=sys.stderr)
 
@@ -50,8 +50,25 @@ def banner(path, w, h, pad=4):
     print("png ", path)
 
 
+def bmp(path, w, h, logo_box, left_panel=None):
+    """WiX installer artwork (24-bit BMP): white, optional red side panel, logo in logo_box."""
+    if not os.path.isdir(os.path.dirname(os.path.dirname(path))):
+        return                                   # tree without res/msi (e.g. preview run)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    canvas = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+    if left_panel:
+        canvas.paste(Image.new("RGBA", (left_panel, h), (0xDD, 0x33, 0x33, 255)), (0, 0))
+        disc = Image.new("RGBA", (logo_box[2] + 16, logo_box[2] + 16), (255, 255, 255, 255))
+        canvas.alpha_composite(disc, (logo_box[0] - 8, logo_box[1] - 8))
+    s = logo_box[2]
+    canvas.alpha_composite(logo.resize((s, s), Image.LANCZOS), (logo_box[0], logo_box[1]))
+    canvas.convert("RGB").save(path, "BMP")
+    print("bmp ", path)
+
+
 # Windows: exe/dll/tray/installer icons
 ico(p("res", "icon.ico"))
+ico(p("res", "tray-icon.ico"))          # Windows/Linux tray (src/tray.rs include_bytes!)
 ico(p("flutter", "windows", "runner", "resources", "app_icon.ico"))
 # Generic PNGs used by tray, Linux packaging, About etc.
 png(p("res", "icon.png"), 512)
@@ -68,6 +85,9 @@ png(p("flutter", "assets", "logo.png"), 256)
 png(p("flutter", "assets", "panda_logo.png"), 256)
 # macOS bundle icon
 icns(p("flutter", "macos", "Runner", "AppIcon.icns"))
+# MSI (upstream WiX project picks these up when present: res/msi/preprocess.py)
+bmp(p("res", "msi", "Package", "Resources", "WixUIBannerBmp.bmp"), 493, 58, (493 - 52, 3, 48))
+bmp(p("res", "msi", "Package", "Resources", "WixUIDialogBmp.bmp"), 493, 312, (34, 40, 96), left_panel=164)
 # Portable packer splash (shown while the single-file exe self-extracts)
 label = p("libs", "portable", "src", "res", "label.png")
 if os.path.exists(os.path.dirname(label)):
