@@ -24,8 +24,9 @@ The deploy history is on the server: `sudo /opt/panda-remote/server/scripts/roll
 | Date | Server version | How |
 |---|---|---|
 | 2026-12-18 | v0.7.0 | `install.sh` (first install) |
-| 2026-12-18 | server-v0.7.1 | `update.sh`: `panda-admin group add / tech add / tech list` |
-| 2026-12-19 | server-v0.8.0 | `update.sh`: runtime portal branding (`/_admin/brand/`), installer bootstrap retry |
+| 2026-12-18 | server-v0.7.1 (commit 90d0c4e) | `update.sh`: `panda-admin group add / tech add / tech list` |
+| 2026-12-19 | server-v0.8.0 | `update.sh`: **failed and rolled itself back** (the running deployer could not start the new `brand` service). Production stayed healthy |
+| 2026-12-19 | **server-v0.8.1** (live) | Deployer fixed to start services a release adds. Deployed once by a supervised script with the same steps as `deploy.sh` (session check, encrypted backup, snapshot, staged restart, health + connection test 7/7, auto-rollback), because the running deployer still had the bug. Use `update.sh` from now on |
 
 Client release on the portal: **none yet**. The first one is `v1.0.0`, which Seth tags after
 the CI dry run and the spare-PC test.
