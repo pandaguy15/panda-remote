@@ -138,7 +138,14 @@ check "branding: CLI set-logo" vm 'cd /opt/panda-remote/server && SUDO_USER=seth
 BV="$(vm 'cat /opt/panda-remote/server/data/branding/current/v')"
 brand_live() { vm "[[ \"\$(cat /opt/panda-remote/server/data/branding/current/v)\" == $BV ]] && curl -sk --resolve remote.example.test:443:127.0.0.1 https://remote.example.test/ | grep -q 'favicon.ico?v=$BV'"; }
 check "branding: portal shows the new version" brand_live
-check "branding: change in the audit log" vm 'grep -h "\"branding\"" /opt/panda-remote/server/data/audit/events-*.jsonl | grep -q "\"by\": \"seth\""'
+check "branding: change in the audit log (who, what, no file contents)" vm 'cat /opt/panda-remote/server/data/audit/events-*.jsonl | python3 -c "
+import json, sys
+ev = [json.loads(l)[\"event\"] for l in sys.stdin if l.strip()]
+b = [e for e in ev if e.get(\"kind\") == \"branding\"]
+d = b[-1][\"data\"]
+assert d[\"by\"] == \"seth\" and d[\"action\"] == \"set-logo\" and d[\"logo\"][\"source\"] == \"upload\", d
+assert \"base64\" not in json.dumps(d) and len(json.dumps(d)) < 4000
+"'
 
 echo "==> deploy / rollback through the watcher"
 vm 'cd /opt/panda-remote && B=$(git rev-parse HEAD)

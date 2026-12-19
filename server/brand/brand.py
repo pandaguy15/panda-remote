@@ -45,6 +45,8 @@ DEFAULTS = os.environ.get("DEFAULTS_DIR", "/defaults")
 DOWNLOADS = os.environ.get("DOWNLOADS_DIR", "/portal-downloads")
 API_DB = os.environ.get("RUSTDESK_API_DB", "/api-data/rustdeskapi.db")
 AUDIT_URL = os.environ.get("AUDIT_URL", "http://audit:8080")
+# rustdesk-api itself, only for its captcha (read-only GETs; sign-in still goes through panda-audit)
+API_URL = os.environ.get("RUSTDESK_API_URL", "http://api:21114")
 GROUPS = {g.strip() for g in os.environ.get("BRAND_GROUPS", "technicians").split(",") if g.strip()}
 MAX_BYTES = int(os.environ.get("BRAND_MAX_BYTES", str(2 * 1024 * 1024)))
 TRUST_PROXY = ipaddress.ip_network(os.environ.get("TRUST_PROXY", "172.31.250.0/24"))
@@ -328,9 +330,30 @@ def api_user(username):
     return {"username": r[0], "admin": bool(r[1]), "group": r[3]}
 
 
-def verify_login(username, password, ip):
+def api_get(path, ip):
+    req = urllib.request.Request(API_URL + path, headers={"X-Forwarded-For": ip, "User-Agent": "panda-brand"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return (json.loads(r.read() or b"{}") or {}).get("data") or {}
+    except (urllib.error.URLError, OSError, ValueError):
+        return {}
+
+
+def captcha_for(ip):
+    """rustdesk-api asks for a captcha from an address after repeated failed admin sign-ins.
+    Returns {"id", "b64"} when it does, else None."""
+    if not api_get("/api/admin/login-options", ip).get("need_captcha"):
+        return None
+    c = api_get("/api/admin/captcha", ip).get("captcha") or {}
+    if not (isinstance(c.get("id"), str) and str(c.get("b64", "")).startswith("data:image/png;base64,")):
+        return None
+    return {"id": c["id"][:64], "b64": c["b64"]}
+
+
+def verify_login(username, password, ip, captcha="", captcha_id=""):
     """Through panda-audit's guarded sign-in (lockout + rate limit + audit), then role check."""
-    body = json.dumps({"username": username, "password": password, "platform": "web", "captcha": ""}).encode()
+    body = json.dumps({"username": username, "password": password, "platform": "web",
+                       "captcha": captcha, "captcha_id": captcha_id}).encode()
     req = urllib.request.Request(AUDIT_URL + "/api/admin/login", data=body, method="POST",
                                  headers={"Content-Type": "application/json", "X-Forwarded-For": ip,
                                           "User-Agent": "panda-brand"})
@@ -346,6 +369,9 @@ def verify_login(username, password, ip):
     except (urllib.error.URLError, OSError, ValueError):
         return None, "The sign-in service is unavailable."
     if res.get("code") != 0:
+        if "aptcha" in str(res.get("message", "")):
+            return None, ("Type the characters shown in the picture." if not captcha
+                          else "The characters did not match the picture; try the new one.")
         return None, "Wrong username or password."
     u = api_user(username)
     if not u:
@@ -407,7 +433,7 @@ button.primary{background:var(--red);border-color:var(--red);color:#fff;font-wei
 .warn{color:#7a4b00}.ok{color:#1d7a35}table{border-collapse:collapse;width:100%;font-size:13px}td,th{text-align:left;padding:6px;border-bottom:1px solid var(--line)}
 code{font-size:12px}.cmp{display:flex;gap:24px;align-items:center}.cmp figure{margin:0;text-align:center}.cmp img{max-height:96px;max-width:240px}
 label.file{display:inline-block}input[type=file]{font:inherit}
-form.login{max-width:360px}form.login input{display:block;width:100%;padding:8px;margin:4px 0 12px;font:inherit;border:1px solid var(--line);border-radius:8px}
+form.login{max-width:360px}form.login img.captcha{display:block;margin:6px 0;border:1px solid var(--line);border-radius:6px;background:#fff}form.login input{display:block;width:100%;padding:8px;margin:4px 0 12px;font:inherit;border:1px solid var(--line);border-radius:8px}
 """
 
 PAGE_JS = r"""
@@ -562,7 +588,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, PAGE_JS, "text/javascript")
         if path in (PREFIX, PREFIX + "/"):
             tok, s = self.session()
-            return self.send(200, self.page(tok, s) if s else self.login_page())
+            return self.send(200, self.page(tok, s) if s else self.login_page(None, self.client_ip()))
         if path.startswith(PREFIX + "/preview/"):
             tok, s = self.session()
             if not s:
@@ -602,9 +628,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(413, "too large", "text/plain")
             user = (form.get("username") or [""])[0].strip()[:128]
             pw = (form.get("password") or [""])[0][:256]
-            u_, err = verify_login(user, pw, ip) if user and pw else (None, "Enter your username and password.")
+            cap = (form.get("captcha") or [""])[0].strip()[:16]
+            cap_id = (form.get("captcha_id") or [""])[0][:64]
+            u_, err = (verify_login(user, pw, ip, cap, cap_id) if user and pw
+                       else (None, "Enter your username and password."))
             if not u_:
-                return self.send(200, self.login_page(err))
+                return self.send(200, self.login_page(err, ip))
             tok = secrets.token_urlsafe(32)
             SESSIONS[tok] = {"user": u_["username"], "ip": ip, "csrf": secrets.token_urlsafe(24),
                              "created": time.time(), "seen": time.time()}
@@ -670,11 +699,15 @@ class Handler(BaseHTTPRequestHandler):
                     f'<button>Sign out</button></form>')
         return out + f'</header><main>{body}</main><script src="{PREFIX}/app.js"></script></body></html>'
 
-    def login_page(self, err=None):
+    def login_page(self, err=None, ip=None):
         e = f'<div class="err">{esc(err)}</div>' if err else ""
+        c = captcha_for(ip) if ip else None
+        cap = (f'<input type="hidden" name="captcha_id" value="{esc(c["id"])}">'
+               f'<label>Characters in the picture<img class="captcha" src="{esc(c["b64"])}" alt="captcha">'
+               f'<input name="captcha" autocomplete="off" required></label>') if c else ""
         return self.frame(f"""<h1>Sign in</h1><p class="muted">Use your Panda Remote admin or technician account.</p>{e}
 <form class="login" method="post" action="{PREFIX}/login"><label>Username<input name="username" autocomplete="username" required></label>
-<label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Sign in</button></form>""")
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>{cap}<button class="primary">Sign in</button></form>""")
 
     def page(self, tok, s):
         st = load_state() or {}

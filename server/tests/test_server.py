@@ -83,6 +83,17 @@ def restart_caddy():
     raise RuntimeError("caddy did not come back")
 
 
+def restart_api():
+    """rustdesk-api keeps its failed-sign-in/captcha counters in memory: a restart clears them."""
+    dc("restart", "api")
+    for _ in range(40):
+        r = sh(["docker", "exec", "panda-brand", "wget", "-qO-", "http://api:21114/api/admin/login-options"], check=False)
+        if r.returncode == 0 and '"code":0' in r.stdout:
+            return
+        time.sleep(1)
+    raise RuntimeError("api did not come back")
+
+
 def enroll(ip, tok, dev, site="it-school", uuid=None, pw=None):
     return req(ip, "POST", "/api/panda/enroll", {
         "enroll_token": tok, "site": site, "id": dev, "password": pw or secrets.token_urlsafe(24),
@@ -554,9 +565,20 @@ def t_branding():
     r = req_raw(200, "GET", "/_admin/brand/")
     check("admin page shows sign-in on the allowed address", r["status"] == 200 and 'name="password"' in r["body"])
     check("API refuses without a session", upload(200, "panda_brand=nope", "x", "logo", mkpng(64, 64, (0, 0, 0, 255)))["status"] == 403)
+    # Earlier sections leave failed sign-ins from .200 in rustdesk-api's captcha counter: start clean.
+    restart_api()
     # (not "admin": t_login_guard leaves admin failures in the guard's window; a 4th would lock it)
     cookie, _, r = brand_login(200, "brand-nobody", "wrong-password-123")
     check("wrong password refused", cookie is None and "Wrong username or password" in r["body"], r["body"][-300:])
+    for i in (2, 3):
+        brand_login(200, f"brand-nobody{i}", "wrong-password-123")
+    r = req_raw(200, "GET", "/_admin/brand/")
+    check("after repeated failures the sign-in page shows rustdesk-api's captcha",
+          'name="captcha_id"' in r["body"] and 'src="data:image/png;base64,' in r["body"], r["body"][-400:])
+    cookie, _, r = brand_login(200, "brand-nobody4", "wrong-password-123")
+    check("sign-in without the captcha asks for it (not 'wrong password')",
+          cookie is None and "characters shown in the picture" in r["body"], r["body"][-300:])
+    restart_api()
     cookie, csrf, page = brand_login(200, "admin", ADMIN_PW)
     import re as _re
     err = _re.search(r'class="err">([^<]*)', page.get("body", ""))
@@ -667,7 +689,7 @@ def main():
              t_revocation, t_technicians, t_branding, t_audit_chain, t_backup_restore, t_portal_release]
     only = os.environ.get("ONLY")
     for t in tests:
-        if only and only not in t.__name__:
+        if only and not any(o in t.__name__ for o in only.split(",")):
             continue
         try:
             t()

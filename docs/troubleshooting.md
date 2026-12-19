@@ -74,3 +74,17 @@ Start with `sudo /opt/panda-remote/server/healthcheck.sh`. It checks most server
 | Deploy exit 2 "not a descendant" | The server runs something newer. Use `rollback.sh stack` to go back instead |
 | Deploy exit 1 "rolled back" | The new version failed health/connection checks and the old one is running again. `panda-ops deploy-log 3` shows why |
 | Deploy exit 3 "ROLLBACK FAILED" | `sudo server/scripts/rollback.sh list` then `rollback.sh stack`; if that fails too, `restore.sh` the pre-deploy backup named in the log |
+| install.sh: "panda-svc bootstrap failed: …" | On a fresh install it retries by itself; the text after the colon is rustdesk-api's answer. On a re-run: the admin password was changed in the UI. Put the new one in `ADMIN_PASSWORD` in `/root/panda-remote-secrets.txt` and re-run |
+
+## Branding
+
+| Problem | Fix |
+|---|---|
+| `/_admin/brand/` gives 403 | You are not on an `ADMIN_ALLOW_CIDRS` address (office IP changed?). Use the 8081 SSH tunnel (docs/branding.md) |
+| Sign-in shows a picture with characters | rustdesk-api wants a captcha after repeated failed admin sign-ins from your address. Type the characters. A wrong guess shows a new picture |
+| "This account may not change branding" | Only admins and the `technicians` group (`BRAND_GROUPS` in `.env`) may |
+| "This account is temporarily locked…" | Too many failed sign-ins. Wait, or `panda-admin.sh lock clear --admin-user NAME` |
+| Upload refused | The message says why: wrong type (only PNG/SVG/ICO), over 2 MB, too small, wrong shape (favicon must be square), or an SVG with a DOCTYPE. Re-export from your design tool |
+| "the audit log is unavailable, nothing was changed" | panda-audit is down: `docker compose ps audit`, `healthcheck.sh`. Changes are refused until the audit log can record them |
+| Old logo still showing | Reload once (pages are never cached, assets carry `?v=`). Check `panda-admin.sh branding show`. A shared link preview (Teams, Slack) may keep the old picture for days: that is their cache |
+| Portal shows `{{` or no logo | `healthcheck.sh` flags it. Usually `data/branding` lost its owner: `sudo chown -R 65534:65534 /opt/panda-remote/server/data/branding && docker compose restart brand caddy` |

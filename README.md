@@ -166,6 +166,8 @@ Two logos, changed two ways (details: [docs/branding.md](docs/branding.md)):
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common problems |
 | [docs/security.md](docs/security.md) | Security model and hardening decisions |
 | [docs/SETH-CHECKLIST.md](docs/SETH-CHECKLIST.md) | **What Seth must do** before go-live |
+| [docs/production.md](docs/production.md) | What is deployed: server, versions, where credentials, keys and backups live (no secret values) |
+| [docs/branding.md](docs/branding.md) | Portal logo/favicon (runtime, admin page) vs client logo (build time) |
 
 ## License
 

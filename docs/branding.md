@@ -20,8 +20,10 @@ client keeps its old logo until the next client release.
 
 1. From an address in `ADMIN_ALLOW_CIDRS` (the office), open **https://remote.pandatechs.com/_admin/brand/**.
 2. Sign in with a Panda Remote **admin** account, or a member of the **technicians** group.
-   Sign-in goes through the same lockout and rate limit as the admin UI. Set `BRAND_GROUPS`
-   in `server/.env` to allow other groups.
+   Sign-in goes through the same lockout and rate limit as the admin UI, and shows the same
+   captcha picture after repeated failures from your address. Set `BRAND_GROUPS` in
+   `server/.env` to allow other groups. You are signed out after 30 idle minutes, and after
+   8 hours at most.
 3. Under **Logo** or **Favicon**, choose a file. The server checks it and shows a **preview**:
    the portal header, every favicon size and the social-media card. Any warnings are listed there.
 4. Click **Save — make it live**. Visitors see it on their next page load.
