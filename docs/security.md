@@ -15,7 +15,16 @@
 - hbbs **and** hbbr run with `-k _`. Only clients built with our public key can register or relay.
 - The key is compiled into the clients from a GitHub secret and never committed. Upstream RustDesk clients and other servers can't use our infrastructure.
 - Only the RustDesk ports plus 80/443 are exposed. rustdesk-api and panda-audit are internal.
-- The admin UI is IP-allowlisted. Web client, Swagger and self-registration are disabled.
+- The admin UI is IP-allowlisted and **fails closed**:
+  - An empty or malformed `ADMIN_ALLOW_CIDRS` (or one broader than /16, loopback, or the Docker network) means nobody reaches it from the internet.
+  - Break-glass access is a loopback-only listener reached through an SSH tunnel.
+  - Web client, Swagger and self-registration are disabled.
+- **Sign-in lockout** (panda_guard, in front of rustdesk-api):
+  - 5 failed sign-ins lock that technician or admin account for 15 minutes (CJIS 5.5.3: at most 5 attempts, then at least 10 minutes).
+  - 20 failures from one address lock the address for an hour.
+  - Per-address rate limits apply.
+  - Every failure and lockout is in the audit chain. An admin can lift a lock (`panda-admin lock clear`).
+- **Enrollment lockout:** 10 failed enrollments from one address lock it for 15 minutes, so token guessing is impractical (tokens carry 192 bits of randomness anyway). The RMM hook has the same lockout.
 - Caddy serves TLS (Let's Encrypt) with HSTS, a strict CSP on the portal, and no third-party scripts.
 
 **Attended (Panda Remote Support)**
@@ -40,8 +49,14 @@
 - Revocation:
   - `device revoke` and `tech revoke` take effect on the next connection.
   - `tech revoke` also deletes the technician's login tokens.
-  - Uninstalling un-enrolls the device and scrambles its password.
-- Enrollment tokens are site-bound, expiring and use-limited, and stored only as SHA-256. The installer's copy is deleted after enrollment.
+  - Uninstalling un-enrolls the device and deletes its local state (ID, device token, password, policy). Upgrades keep it.
+- Enrollment tokens are site-bound, expire after 1–90 days (default 14), are limited to 1–5000 uses (default 250) and are stored only as SHA-256.
+  - The use count is claimed atomically, so parallel installs can never exceed it.
+  - A use is refunded if the enrollment fails.
+  - The installer's copy is deleted after enrollment, and again after an upgrade that passed it on the command line.
+- An enrolled device ID can't be taken over from another machine: a second machine presenting the same ID is refused (409) until an admin runs `panda-admin device forget`.
+- A device revoked by an admin stays revoked: reinstalling with a valid token does not bring it back. Only `device unrevoke` does.
+- Revocation is checked on the server at every connection attempt, so it takes effect on the very next attempt. This is covered by `server/tests/integration.sh`.
 
 **Audit**: see [audit-logging.md](audit-logging.md). The record is made on the controlled machine and the server, is hash-chained, and is kept 1 year by default.
 
@@ -51,7 +66,7 @@
   correctly-keyed) build, the 9-digit code, the 8-digit password *and* the customer's Accept click could connect.
   The customer's consent is the control, which is standard for attended support. If you want attended sessions tied to a
   technician account too, extend `technician_intent`/`authorize_unattended` to the Support edition (a small change in `src/panda.rs`).
-- Technician accounts are protected by rustdesk-api passwords (ban after `API_BAN_THRESHOLD` failures).
+- Technician accounts are protected by rustdesk-api passwords plus the lockout above.
   **CJIS 5.6.2.2 advanced authentication**: rustdesk-api supports OIDC login. Pointing it at
   Microsoft Entra ID or Google with MFA is the recommended next step for police customers.
 - Session content is end-to-end encrypted between the two clients. The relay sees only ciphertext.
@@ -65,7 +80,8 @@
 
 | Secret | Where | Rotation |
 |---|---|---|
-| Server key pair | `server/data/keys/` (+ backups) | Only with a full client rebuild and redistribution |
+| Server key pair | `server/data/keys/` (+ encrypted backups) | Only with a full client rebuild and redistribution |
+| Backup identity (age private key) | **offline only** (password manager + USB); `/root/panda-remote-backup-key.txt` until you move it | New key pair: put the new public key in `BACKUP_AGE_RECIPIENTS`; keep the old private key for old backups |
 | `PANDA_RS_PUB_KEY` | GitHub secret | Matches the server key |
 | Admin password | `/root/panda-remote-admin.txt`, rustdesk-api | Change in the admin UI after install |
 | `PANDA_SVC_ADMIN_PASSWORD` | `server/.env` (600) | Delete the line, re-run install.sh |
@@ -73,3 +89,20 @@
 | Code-signing cert | GitHub secrets / HSM | Per CA |
 | Enrollment tokens | shown once, hashed in `audit.db` | Expire automatically. `token revoke` |
 | Device tokens | device SYSTEM config, hashed on server | Re-enroll |
+
+## Backups
+
+Nightly backups (`scripts/backup.sh`) contain the server private key and the unattended device passwords, so
+they are encrypted with age to a public key whose private half lives **off the server**. A copy of the VM or of
+the backup directory is useless without it. See [server-deploy.md](server-deploy.md#backups).
+
+## Public repository
+
+The repository is public because the AGPL requires the corresponding source to be. Before v0.6.0 the full git history was scanned
+with gitleaks and trufflehog, plus manual pattern searches for keys, `.env` files, passwords, tokens, certificates and private IPs.
+Nothing sensitive was found.
+
+- `.gitignore` blocks keys, `.env*`, logs, databases and backups.
+- `secret-scan.yml` re-runs gitleaks over the full history on every push.
+- Only the server's **public** key is ever used at build time, through the `PANDA_RS_PUB_KEY` secret.
+  `check-build-env.sh` rejects anything that isn't a 44-character public key.

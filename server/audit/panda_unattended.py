@@ -249,36 +249,66 @@ class Unattended:
             return 400, {"error": "bad request"}
         if len(pw) < 24:
             return 400, {"error": "password too short (device must generate >= 24 random chars)"}
+        uuid = str(body.get("uuid") or "")[:128]
         with self.db() as con:
             con.row_factory = sqlite3.Row
-            t = con.execute("SELECT * FROM enroll_tokens WHERE token_hash=?", (sha(tok),)).fetchone()
-            if (not t or t["revoked"] or t["site"] != site or t["uses"] >= t["max_uses"]
-                    or t["expires_at"] < iso()):
-                self._audit("enroll-denied", device_id=dev, site=site, ip=ip)
-                return 403, {"error": "enrollment token invalid, expired, used up, or for another site"}
             srow = con.execute("SELECT * FROM sites WHERE name=?", (site,)).fetchone()
-            if not srow or srow["disabled"]:
-                return 403, {"error": "site disabled"}
-            existing = con.execute("SELECT revoked_at FROM devices WHERE device_id=?", (dev,)).fetchone()
-            if existing and existing["revoked_at"]:
-                self._audit("enroll-denied-revoked", device_id=dev, site=site, ip=ip)
-                return 403, {"error": "device was revoked; un-revoke it with panda-admin first"}
-        cid = srow["collection_id"] or self.api.ensure_collection(f"Site: {site}")
-        row_id = self.api.upsert_device(cid, dev, pw, body.get("hostname"), body.get("platform"), site)
+            existing = con.execute("SELECT revoked_at, revoked_by, uuid FROM devices WHERE device_id=?",
+                                   (dev,)).fetchone()
+        if not srow or srow["disabled"]:
+            self._audit("enroll-denied", device_id=dev, site=site, reason="site unknown or disabled", ip=ip)
+            return 403, {"error": "enrollment token invalid, expired, used up, or for another site"}
+        if existing and existing["revoked_at"] and existing["revoked_by"] != "uninstall":
+            # An admin revocation is sticky; only `panda-admin device unrevoke` lifts it.
+            self._audit("enroll-denied-revoked", device_id=dev, site=site, ip=ip)
+            return 403, {"error": "device was revoked; un-revoke it with panda-admin first"}
+        if existing and not existing["revoked_at"] and existing["uuid"] and existing["uuid"] != uuid:
+            # Same ID, different machine: never let a token holder take over an enrolled
+            # device's address-book password and device token.
+            self._audit("enroll-denied-conflict", device_id=dev, site=site, ip=ip)
+            return 409, {"error": "this ID is already enrolled from another machine; "
+                                  "an admin must run `panda-admin device forget` first"}
+        # Claim one use atomically: concurrent enrollments can never exceed max_uses.
+        with self.db() as con:
+            claimed = con.execute(
+                "UPDATE enroll_tokens SET uses=uses+1 WHERE token_hash=? AND site=? AND revoked=0"
+                " AND uses<max_uses AND expires_at>=?", (sha(tok), site, iso())).rowcount == 1
+        if not claimed:
+            self._audit("enroll-denied", device_id=dev, site=site, ip=ip)
+            return 403, {"error": "enrollment token invalid, expired, used up, or for another site"}
+        try:
+            cid = srow["collection_id"] or self.api.ensure_collection(f"Site: {site}")
+            row_id = self.api.upsert_device(cid, dev, pw, body.get("hostname"), body.get("platform"), site)
+        except Exception:
+            with self.db() as con:  # give the use back; the device retries later
+                con.execute("UPDATE enroll_tokens SET uses=uses-1 WHERE token_hash=?", (sha(tok),))
+            raise
         device_token = secrets.token_urlsafe(32)
         with self.db() as con:
             con.execute("UPDATE sites SET collection_id=? WHERE name=?", (cid, site))
-            con.execute("UPDATE enroll_tokens SET uses=uses+1 WHERE token_hash=?", (sha(tok),))
             con.execute(
                 "INSERT INTO devices(device_id, site, hostname, platform, version, uuid, token_hash,"
                 " enrolled_at, last_seen_at, ab_row_id) VALUES(?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(device_id) DO UPDATE SET site=excluded.site, hostname=excluded.hostname,"
                 " platform=excluded.platform, version=excluded.version, uuid=excluded.uuid,"
                 " token_hash=excluded.token_hash, enrolled_at=excluded.enrolled_at,"
-                " last_seen_at=excluded.last_seen_at, ab_row_id=excluded.ab_row_id",
+                " last_seen_at=excluded.last_seen_at, ab_row_id=excluded.ab_row_id,"
+                " revoked_at=NULL, revoked_by=NULL"
+                # never resurrect a device an admin revoked in the meantime
+                " WHERE devices.revoked_at IS NULL OR devices.revoked_by='uninstall'",
                 (dev, site, str(body.get("hostname") or "")[:128], str(body.get("platform") or "")[:32],
-                 str(body.get("version") or "")[:32], str(body.get("uuid") or "")[:128],
+                 str(body.get("version") or "")[:32], uuid,
                  sha(device_token), iso(), iso(), row_id))
+            stored = con.execute("SELECT changes()").fetchone()[0] == 1
+            if not stored:
+                con.execute("UPDATE enroll_tokens SET uses=uses-1 WHERE token_hash=?", (sha(tok),))
+        if not stored:
+            try:
+                self.api.delete_device(row_id)
+            except Exception as e:
+                log.warning("address book cleanup failed for %s: %s", dev, e)
+            self._audit("enroll-denied-revoked", device_id=dev, site=site, ip=ip)
+            return 403, {"error": "device was revoked; un-revoke it with panda-admin first"}
         self._audit("enroll", device_id=dev, site=site, hostname=body.get("hostname"), ip=ip)
         return 200, {"device_token": device_token, "policy": self.policy(srow)}
 
@@ -319,7 +349,9 @@ class Unattended:
         # Writes + audit happen outside the read transaction (one writer at a time).
         with self.db() as con:
             if code != 403:
-                con.execute("UPDATE devices SET last_seen_at=? WHERE device_id=?", (iso(), dev))
+                ver = str(body.get("version") or "")[:32]
+                con.execute("UPDATE devices SET last_seen_at=?, version=COALESCE(NULLIF(?, ''), version)"
+                            " WHERE device_id=?", (iso(), ver, dev))
             if intent_id:
                 t = time.time()
                 # Atomic claim: a concurrent authorize that read the same intent loses here.

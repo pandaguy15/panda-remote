@@ -11,8 +11,11 @@ name "PandaRemote", sets the manufacturer and generates the file components):
 Adds:
   * properties SITE / ENROLL_TOKEN (required on first install, hidden in logs),
     written to HKLM\\SOFTWARE\\PandaRemote\\Enroll for the service's first start;
-  * best-effort `PandaRemote.exe --panda-unenroll` on uninstall (revokes the device
-    on the server and forgets its password);
+  * best-effort `PandaRemote.exe --panda-unenroll --purge` on uninstall (NOT on
+    upgrade): tells the server the device is gone, stops the service and deletes its
+    local state (ServiceProfiles\\LocalService\\...\\PandaRemote, ProgramData\\PandaRemote),
+    so an uninstall leaves nothing behind. Upgrades (MajorUpgrade) keep that state:
+    same ID, device token, password, site and policy;
   * product display strings "Panda Remote Service" and a Panda license page
     (upstream's EULA names RustDesk's publisher; ours keeps the AGPL notice).
 Idempotent: safe to run twice.
@@ -42,7 +45,7 @@ PANDA_WXS = r'''<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
 			</RegistryKey>
 		</Component>
 
-		<CustomAction Id="Panda.Unenroll" FileRef="App.exe" ExeCommand="--panda-unenroll"
+		<CustomAction Id="Panda.Unenroll" FileRef="App.exe" ExeCommand="--panda-unenroll --purge"
 			Execute="deferred" Impersonate="no" Return="ignore" />
 		<InstallExecuteSequence>
 			<Custom Action="Panda.Unenroll" Before="RemoveFiles"
@@ -76,6 +79,14 @@ def main(msi_dir):
         assert anchor in s, "Package.wxs layout changed upstream: update panda_msi.py"
         s = s.replace(anchor, anchor + "\n\t\t\t" + ref, 1)
         pkg.write_text(s, encoding="utf-8")
+
+    # Programs and Features shows the Package Name: "Panda Remote Service", not the
+    # internal app name. UpgradeCode (derived from PandaRemote.exe) is unaffected.
+    s = pkg.read_text(encoding="utf-8")
+    if '<Package Name="$(var.Product)"' in s:
+        s = s.replace('<Package Name="$(var.Product)"', f'<Package Name="{DISPLAY}"', 1)
+        pkg.write_text(s, encoding="utf-8")
+    assert f'<Package Name="{DISPLAY}"' in s, "Package.wxs <Package Name> changed upstream: update panda_msi.py"
 
     (d / "Package/License.rtf").write_text(LICENSE_RTF, encoding="ascii")
 

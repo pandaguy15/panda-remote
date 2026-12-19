@@ -41,6 +41,8 @@ done
 
 echo "==> copying overlay"
 cp -a "$CLIENT_DIR/overlay/." "$WORK/"
+# AGPL-3.0 s.5(a): the patched tree says that, how and when it was modified.
+cp "$CLIENT_DIR/../NOTICE" "$WORK/PANDA-NOTICE"
 
 echo "==> generating icons from branding/logo.png"
 python3 "$CLIENT_DIR/scripts/make-icons.py" "$CLIENT_DIR/branding/logo.png" "$WORK" >/dev/null

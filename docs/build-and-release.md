@@ -36,27 +36,103 @@ missing or malformed.
 
 | Trigger | Result |
 |---|---|
-| push tag `v1.2.3` | builds everything, publishes to the portal, creates GitHub Release `v1.2.3` |
-| *Run workflow* (manual) | builds. Tick *publish* to push to the portal, *macOS* for the experimental Mac build |
+| *Run workflow* with **dry_run** ticked (the default) | builds everything, runs the MSI smoke test and the portal checks, uploads the artifacts to the run. **Never signs, never publishes, needs no secrets.** |
+| *Run workflow*, dry_run off, *publish* ticked | real build (needs `PANDA_RS_PUB_KEY`), signed if a certificate is configured, published to the portal |
+| push tag `v1.2.3` | real build, smoke test, publish, GitHub Release `v1.2.3` |
 
 Jobs:
-1. `bridge` generates the Flutter↔Rust bridge once.
-2. `windows` × {support, technician, service} produces:
-   - `PandaRemoteSupport.exe`, a single-file portable exe that self-extracts and needs no install.
-   - `PandaRemoteTechnician.exe`.
-   - `PandaRemoteService.msi`.
-3. `linux` × {support, technician} produces `.tar.gz` files.
-4. `macos` is optional and experimental. The `.dmg` is unsigned and not notarized, so Gatekeeper blocks it until we have an Apple Developer ID.
-5. `publish`:
-   - Computes `SHA256SUMS.txt` and `manifest.json` (which the portal reads to show checksums and the version).
-   - Rsyncs everything to `remote.pandatechs.com/downloads/`, binaries first and manifest last.
-   - Creates the GitHub Release.
+1. `prepare` decides the version (`1.2.3` from the tag, else `0.0.0-dev.<sha>`) and the mode.
+   - In a dry run without `PANDA_RS_PUB_KEY`, every build job uses a **throwaway key**. Those binaries are fine for
+     testing the build, installer and portal, but they cannot connect to the real server.
+2. `bridge` generates the Flutter↔Rust bridge once.
+3. `windows` × {support, technician, service}:
+   - `PandaRemoteSupport.exe` and `PandaRemoteTechnician.exe` (single-file portable exes).
+   - `PandaRemoteService.msi`, plus two smoke-test MSIs (versions 0.0.1 and 0.0.2) built from the same binaries.
+   - Signing: skipped in dry runs; otherwise on when `WINDOWS_CERT_PFX_BASE64` exists, with a warning when it doesn't.
+4. `windows-smoke`, on a clean Windows runner, with a stand-in API (`client/installer/smoke/fake_api.py`, trusted
+   test certificate, hosts entry). `client/installer/smoke/smoke-test.ps1`:
+   - **install** 0.0.1 silently with `SITE` and `ENROLL_TOKEN`:
+     - the service is registered, automatic, LocalSystem and running;
+     - exactly one *Panda Remote Service* entry in Programs and Features;
+     - the exe version matches the release and its properties are Panda-branded;
+     - the service enrolls exactly once and reports the right Panda version;
+     - the device token, password and policy are stored, and the enrollment token is wiped from the registry.
+   - **upgrade** to 0.0.2 with the same command line:
+     - still one ARP entry, now at the new version;
+     - same ID, device token, stored password and policy;
+     - no second enrollment and no unenroll.
+   - **uninstall** silently:
+     - the server is told (unenroll);
+     - no service or process remains;
+     - no install folder, service config, `ProgramData\PandaRemote`, `HKLM\SOFTWARE\PandaRemote`, URL-handler keys or ARP entry remains.
+   - Logs (msiexec verbose logs, redacted config snapshots, API calls) go to the `msi-smoke-logs` artifact.
+5. `linux` × {support, technician} produces `.tar.gz` files.
+6. `macos` (Support only) is attempted in every dry run, or when *build_macos* is ticked. It is experimental: a failure doesn't fail the run.
+   The `.dmg` is unsigned and not notarized.
+7. `portal-bundle` lays the release out exactly as the server keeps it (`portal/scripts/stage-release.py`):
+   - `releases/<ver>/` holds every file.
+   - `releases/<ver>/current/` holds the stable names the portal links to.
+   - Each has its own `SHA256SUMS.txt` and `manifest.json`.
+   - `portal/scripts/check-release.py` then checks:
+     - every file's size and SHA-256;
+     - that the manifest and the sums file list exactly the files present;
+     - that every `/downloads/...` link in `portal/index.html` resolves (required files are an error, the Mac link only a warning).
+   - It also checks a simulated server tree. The verified bundle is the `portal-release-<ver>` artifact, and its sums are in the run summary.
+8. `publish` runs only for tags or non-dry runs with *publish*, and only if `portal-bundle` and the smoke test passed. It uploads in this order:
+   - `releases/<ver>/` (kept for rollback);
+   - the stable files;
+   - the manifest and sums last, so the page never lists a file that isn't there yet.
 
-Each file is published twice: a versioned name (`PandaRemoteSupport-1.2.3-windows-x64.exe`) and a stable name
-(`PandaRemoteSupport.exe`), which is what the portal buttons link to.
+Each file exists under a versioned name (`PandaRemoteSupport-1.2.3-windows-x64.exe`) and a stable name
+(`PandaRemoteSupport.exe`). The portal buttons link to the stable name.
 
-`.github/workflows/server-ci.yml` runs on server/portal changes. It runs shellcheck, `docker compose config`,
-`caddy validate`, python compile, and checks that the patch set still applies to the pinned upstream.
+### Version numbers
+
+- `PANDA_VERSION`, from the tag, is baked into the binary. It shows:
+  - in the Support screen footer (`v1.2.3 · Open-source licenses`);
+  - in the Technician and Service window titles;
+  - in `PandaRemote.exe --panda-status`;
+  - in every enrollment and authorization, so `panda-admin device list` shows which version each managed PC runs.
+- `client/scripts/stamp-version.sh` writes it into the Flutter project. That sets the exe version resource (Windows
+  *Properties → Details*), the macOS bundle version and the Linux bundle.
+- The MSI ProductVersion is the numeric part (`1.2.3`); Programs and Features shows it.
+- Upstream's own version (`crate::VERSION`, 1.5.x) is deliberately left unchanged, because peers use it to negotiate the protocol.
+
+### Release retention and rollback
+
+- The server keeps every published release in `portal/downloads/releases/<ver>/`.
+  - A daily timer prunes down to `RELEASES_KEEP` (default 3, minimum 2) and never deletes the live one.
+- To roll back:
+  ```bash
+  sudo server/scripts/rollback.sh portal            # back to the previous release
+  sudo server/scripts/rollback.sh portal 1.0.1      # or a specific one
+  sudo server/scripts/portal-release.sh list        # what is kept, which is live
+  ```
+  Before switching, rollback re-verifies the release's checksums. All releases also stay on GitHub Releases.
+
+### What a GitHub-hosted dry run cannot prove
+
+The dry run validates the build, the installer logic and the portal bundle. Some things need a real secret, server or PC. Check these in the spare-PC test (SETH-CHECKLIST step 11):
+
+| Not covered by CI | Why | Check on the spare PC |
+|---|---|---|
+| Code signing | dry runs never sign; the first signed build is the first real test of `sign-windows.ps1` with your cert | *Properties → Digital Signatures* shows Panda Technologies on the exe and MSI; `signtool verify /pa /v` passes |
+| Connecting to the real server | dry-run builds may carry a throwaway key; the runner can't reach `remote.pandatechs.com` ports | Support exe shows a code, status *Ready*; a technician connects with code + password |
+| Real enrollment and authorization | the smoke test uses a stand-in API | after `msiexec … SITE= ENROLL_TOKEN=`, `panda-admin device list` shows the PC with the right version; a connect works only while the technician is signed in |
+| Login screen, UAC prompts, reboot | runners have no interactive desktop | connect at the Windows sign-in screen, trigger a UAC prompt, reboot and reconnect |
+| SmartScreen and antivirus | reputation is per real download | download from the portal in Edge; note any warning; run a Defender scan |
+| Portal publish over SSH | needs `DEPLOY_SSH_KEY` and the server | after the first tag, the portal shows *Version x.y.z* and the checksums match `Get-FileHash` |
+| macOS | experimental, unsigned | only if you ship Mac: open the `.dmg` on a Mac |
+
+### Other workflows
+
+- `.github/workflows/server-ci.yml` runs on server/portal changes:
+  - shellcheck, `docker compose config`, `caddy validate` and a Python compile check;
+  - a check that the patch set still applies to the pinned upstream.
+  - Its `integration` job starts the real server stack and runs `server/tests/integration.sh` (81 checks): admin allowlist,
+    sign-in and enrollment lockouts, token limits, revocation, audit chain, encrypted backup and restore, and portal
+    release rollback.
+- `.github/workflows/secret-scan.yml` runs gitleaks over the full git history on every push.
 
 ### Secrets and variables to create (Settings → Secrets and variables → Actions)
 
@@ -69,7 +145,7 @@ Each file is published twice: a versioned name (`PandaRemoteSupport-1.2.3-window
 | `WINDOWS_CERT_PFX_BASE64` | secret (optional) | code-signing cert, see below |
 | `WINDOWS_CERT_PASSWORD` | secret (optional) | its password |
 
-Without `DEPLOY_SSH_KEY` the build still works. It just skips publishing, and you can download the artifacts from the run.
+Without `DEPLOY_SSH_KEY` the build still works. It just skips publishing, and you can download the artifacts from the run. A dry run needs none of these secrets.
 
 ### Releasing
 

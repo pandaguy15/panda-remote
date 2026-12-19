@@ -16,7 +16,9 @@ _keep="$(for v in PANDA_EDITION PANDA_RENDEZVOUS_SERVER PANDA_RS_PUB_KEY PANDA_A
 if [[ -f "$REPO/client/panda.env" ]]; then set -a; . "$REPO/client/panda.env"; set +a; fi
 eval "$_keep"
 : "${PANDA_EDITION:=support}"
-: "${PANDA_VERSION:=$(git -C "$REPO" describe --tags --always 2>/dev/null || echo dev)}"
+: "${PANDA_VERSION:=$(git -C "$REPO" describe --tags --always 2>/dev/null || echo 0.0.0-dev)}"
+PANDA_VERSION="${PANDA_VERSION#v}"
+[[ "$PANDA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || PANDA_VERSION="0.0.0-dev.$PANDA_VERSION"
 : "${CARGO_FEATURES:=flutter,unix-file-copy-paste}"
 export PANDA_EDITION PANDA_VERSION
 "$REPO/client/scripts/check-build-env.sh"

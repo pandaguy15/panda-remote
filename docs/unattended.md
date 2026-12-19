@@ -106,18 +106,57 @@ Other deployment methods:
 5. Retries back off from 15 s to 15 min while the server is unreachable.
 
 Check a device with: `"C:\Program Files\PandaRemote\PandaRemote.exe" --panda-status` (elevated).
-On the server: `sudo ./scripts/panda-admin.sh device list --site acme-isd`.
+It prints `edition=service version=1.2.3 mode=unattended id=… enrolled=true site=acme-isd password_fp=…`.
+`password_fp` is a short fingerprint of the stored password. It changes only when the password changes, and it can't be
+turned back into the password.
+On the server: `sudo ./scripts/panda-admin.sh device list --site acme-isd`. The *version* column shows what each
+PC last reported.
+
+### Pushing an updated build to enrolled devices
+
+Use **the same silent command line** you deployed with, pointed at the newer MSI:
+
+```bat
+msiexec /i PandaRemoteService.msi /qn SITE=acme-isd ENROLL_TOKEN=pe_XXXXXXXXXXXXXXXX /l*v "%TEMP%\panda-remote-update.log"
+```
+
+- `SITE` and `ENROLL_TOKEN` are **optional for upgrades** (`msiexec /i PandaRemoteService.msi /qn` is enough). Passing
+  them again is harmless, even if the token has since expired or been used up:
+  - an already-enrolled device doesn't enroll again;
+  - it wipes the token from the registry at its next start.
+  So the RMM/GPO script you already have works unchanged.
+- The upgrade replaces the program and restarts the service. It **keeps**:
+  - the device ID;
+  - the enrollment (device token);
+  - the 32-character password (and so the address book entry);
+  - the site tag and the cached policy.
+  These live outside the install folder (`C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\PandaRemote`,
+  `C:\ProgramData\PandaRemote`).
+- Expect a short disconnect for that PC while the service restarts. Open sessions end.
+- Downgrades are blocked by the MSI. To go back, uninstall and reinstall the older MSI with a fresh token (the device
+  re-enrolls with a new password).
+- **Rollout tips**:
+  - Push to one or two PCs first.
+  - Check `panda-admin device list --site …` shows the new version and that you can connect.
+  - Then push to the rest.
+  - In GPO, swap the MSI on the share. The startup script runs `msiexec /i` on the next boot, which upgrades in place.
+- Every published build stays downloadable as `PandaRemoteService-<version>-windows-x64.msi` (portal
+  `releases/<version>/` and GitHub Releases), so an RMM can pin an exact version.
+
+The CI smoke test runs install → upgrade with the same command line → uninstall on every build, and checks all of
+the above (see [build-and-release.md](build-and-release.md)).
 
 ## 4. Revoke and uninstall
 
 | Action | Command | Effect |
 |---|---|---|
 | Revoke a device | `panda-admin device revoke <ID> --by seth` | Every new connection is refused at once, and the address book entry with the password is removed. Already-open sessions continue until closed; disconnect them in the admin UI if needed |
-| Un-revoke | `panda-admin device unrevoke <ID>` then reinstall with a new token | |
+| Un-revoke | `panda-admin device unrevoke <ID>` then reinstall with a new token | A device revoked by an admin stays revoked even if someone reinstalls it with a valid token |
+| Forget a device | `panda-admin device forget <ID>` | Deletes the device record so its ID can enroll again from a *different* machine (replaced PC, re-imaged disk). Without it, a second machine claiming an enrolled ID is refused (409) |
 | Revoke a technician | `panda-admin tech revoke zubair` | Disables the rustdesk-api user and deletes all of their login tokens; unattended connects fail immediately. Then rotate passwords of devices they could see (re-enroll) if the departure was not amicable |
 | Re-enable | `panda-admin tech enable zubair` | |
 | Remove a grant | `panda-admin site revoke-grant acme-isd --user zubair` | |
-| Uninstall (on the PC) | `msiexec /x PandaRemoteService.msi /qn`, or Apps & features | Runs `PandaRemote.exe --panda-unenroll` first: the server marks the device revoked and the local password is replaced by an unknown one. Then the service, files, firewall rules and the enrollment registry key are removed |
+| Uninstall (on the PC) | `msiexec /x PandaRemoteService.msi /qn`, or Apps & features | Runs `PandaRemote.exe --panda-unenroll --purge` first: the server marks the device unenrolled and its address book entry is removed. Then the service is stopped, and its config (ID, device token, password), `ProgramData\PandaRemote` and `HKLM\SOFTWARE\PandaRemote` are deleted. The MSI removes the program, the service, shortcuts and firewall rules. Nothing is left behind, and a reinstall with a token enrolls as new |
 
 All admin actions are written to the hash-chained audit log with the operator's login name.
 

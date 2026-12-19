@@ -1,0 +1,7 @@
+[Unit]
+Description=Panda Remote: prune old client releases on the portal (keeps RELEASES_KEEP, never the live one)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@SERVER_DIR@
+ExecStart=@SERVER_DIR@/scripts/portal-release.sh prune

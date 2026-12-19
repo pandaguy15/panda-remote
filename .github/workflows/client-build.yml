@@ -1,16 +1,22 @@
-# Panda Remote — build, (optionally) sign, and publish the clients.
+# Panda Remote — build, (optionally) sign, smoke-test and publish the clients.
 #
 # Flow: pinned upstream RustDesk (client/UPSTREAM) + client/patches + overlay
-#       -> bridge codegen -> Windows / Linux (/ macOS, experimental) builds
-#       -> SHA256SUMS + manifest.json -> rsync to remote.pandatechs.com/downloads
+#       -> bridge codegen -> Windows / Linux / macOS (experimental) builds
+#       -> Windows MSI smoke test (install, upgrade, uninstall on the runner)
+#       -> portal bundle (releases/<ver>/ + SHA256SUMS + manifest, verified against the portal links)
+#       -> rsync to remote.pandatechs.com/downloads (tags, or dispatch with publish)
 #       -> GitHub Release (tag builds; AGPL corresponding source = this repo at the tag)
 #
-# Required secret : PANDA_RS_PUB_KEY            server id_ed25519.pub contents
-# Optional vars   : PANDA_RENDEZVOUS_SERVER     default remote.pandatechs.com
-#                   PANDA_API_SERVER            default https://remote.pandatechs.com
-# Signing (off until set): WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD
-# Publishing      : DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS, DEPLOY_HOST (vars or secrets)
-# See docs/ci-and-signing.md.
+# DRY RUN (Actions > Panda Remote client build > Run workflow, "dry_run" ticked, the default):
+#   builds everything, runs the smoke test and the portal checks, uploads the artifacts to
+#   the run — never signs, never publishes. Works without any secret: if PANDA_RS_PUB_KEY
+#   is not set, a throwaway key is used (those builds cannot reach the real server).
+#
+# Secrets: PANDA_RS_PUB_KEY (required for real builds)
+#          WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD (signing; off until set)
+#          DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS (publishing)
+# Vars:    PANDA_RENDEZVOUS_SERVER, PANDA_API_SERVER, DEPLOY_HOST (all optional)
+# See docs/build-and-release.md.
 name: Panda Remote client build
 
 on:
@@ -18,16 +24,20 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: "Dry run: build + smoke test + checks only (no signing, no publishing, no secrets needed)"
+        type: boolean
+        default: true
       publish:
-        description: "Publish to remote.pandatechs.com/downloads"
+        description: "Publish to remote.pandatechs.com/downloads (ignored for dry runs)"
         type: boolean
         default: false
       build_service:
-        description: "Also build Panda Remote Service (unattended MSI, Phase 7)"
+        description: "Build Panda Remote Service (unattended MSI) and run its smoke test"
         type: boolean
         default: true
       build_macos:
-        description: "Build macOS (experimental, unsigned)"
+        description: "Build macOS (experimental, unsigned; always attempted in dry runs)"
         type: boolean
         default: false
 
@@ -52,25 +62,53 @@ env:
   WORK: ${{ github.workspace }}/client/work/rustdesk
   PANDA_RENDEZVOUS_SERVER: ${{ vars.PANDA_RENDEZVOUS_SERVER || 'remote.pandatechs.com' }}
   PANDA_API_SERVER: ${{ vars.PANDA_API_SERVER || 'https://remote.pandatechs.com' }}
+  # Smoke-test MSI versions (built from the same binaries as the release MSI).
+  SMOKE_OLD: "0.0.1"
+  SMOKE_NEW: "0.0.2"
 
 jobs:
   prepare:
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.v.outputs.version }}
+      dry_run: ${{ steps.v.outputs.dry_run }}
+      publish: ${{ steps.v.outputs.publish }}
+      build_service: ${{ steps.v.outputs.build_service }}
+      build_macos: ${{ steps.v.outputs.build_macos }}
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - id: v
-        name: Version
+        name: Version and mode
+        env:
+          IN_DRY: ${{ inputs.dry_run }}
+          IN_PUBLISH: ${{ inputs.publish }}
+          IN_SERVICE: ${{ inputs.build_service }}
+          IN_MACOS: ${{ inputs.build_macos }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v="0.0.0-dev.${GITHUB_SHA::7}"; fi
-          echo "version=$v" >>"$GITHUB_OUTPUT"; echo "Panda Remote $v"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"; dry=false; pub=true; svc=true; mac=false
+          else
+            v="0.0.0-dev.${GITHUB_SHA::7}"
+            dry="${IN_DRY:-true}"; svc="${IN_SERVICE:-true}"; mac="${IN_MACOS:-false}"
+            pub=false; [[ "$dry" != true && "$IN_PUBLISH" == true ]] && pub=true
+            [[ "$dry" == true ]] && mac=true
+            [[ "$dry" == true && "$IN_PUBLISH" == true ]] && echo "::warning::dry run: 'publish' ignored"
+          fi
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || { echo "::error::tag must be vX.Y.Z (got $GITHUB_REF)"; exit 1; }
+          { echo "version=$v"; echo "dry_run=$dry"; echo "publish=$pub"; echo "build_service=$svc"; echo "build_macos=$mac"; } >>"$GITHUB_OUTPUT"
+          echo "Panda Remote $v  dry_run=$dry publish=$pub service=$svc macos=$mac" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check build secrets
         env:
           PANDA_RS_PUB_KEY: ${{ secrets.PANDA_RS_PUB_KEY }}
           PANDA_EDITION: support
-        run: client/scripts/check-build-env.sh
+          DRY: ${{ steps.v.outputs.dry_run }}
+        run: |
+          if [[ -z "$PANDA_RS_PUB_KEY" && "$DRY" == true ]]; then
+            echo "::notice::PANDA_RS_PUB_KEY is not set: this dry run builds with a THROWAWAY key (the builds cannot connect to the real server)."
+            PANDA_RS_PUB_KEY="$(head -c32 /dev/urandom | base64)"; export PANDA_RS_PUB_KEY
+          fi
+          client/scripts/check-build-env.sh
 
   bridge:
     needs: prepare
@@ -90,8 +128,8 @@ jobs:
         with: { channel: stable, flutter-version: "${{ env.BRIDGE_FLUTTER_VERSION }}" }
       - name: Install codegen
         run: |
-          cargo install cargo-expand --version $CARGO_EXPAND_VERSION --locked
-          cargo install flutter_rust_bridge_codegen --version $FLUTTER_RUST_BRIDGE_VERSION --features uuid --locked
+          cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
+          cargo install flutter_rust_bridge_codegen --version "$FLUTTER_RUST_BRIDGE_VERSION" --features uuid --locked
       - name: Generate bridge
         run: FLUTTER_BRIDGE="$(command -v flutter)" client/scripts/build-steps.sh bridge "$WORK"
       - uses: actions/upload-artifact@v4
@@ -114,25 +152,37 @@ jobs:
         edition: [support, technician, service]
     env:
       PANDA_EDITION: ${{ matrix.edition }}
-      PANDA_RS_PUB_KEY: ${{ secrets.PANDA_RS_PUB_KEY }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      PANDA_VERSION: ${{ needs.prepare.outputs.version }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
     steps:
       - name: Skip service edition?
         id: gate
         shell: bash
         run: |
           run=true
-          if [[ "${{ matrix.edition }}" == "service" && "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.build_service }}" != "true" ]]; then run=false; fi
+          if [[ "${{ matrix.edition }}" == "service" && "${{ needs.prepare.outputs.build_service }}" != "true" ]]; then run=false; fi
           echo "run=$run" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.gate.outputs.run == 'true'
         with: { persist-credentials: false }
-      - name: Patched source tree
+      - name: Server key (secret, or a throwaway key for dry runs)
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        env: { REAL_KEY: "${{ secrets.PANDA_RS_PUB_KEY }}" }
+        run: |
+          if [[ -n "$REAL_KEY" ]]; then k="$REAL_KEY"
+          elif [[ "$DRY_RUN" == true ]]; then k="$(head -c32 /dev/urandom | base64)"; echo "::notice::throwaway server key (dry run)"
+          else echo "::error::PANDA_RS_PUB_KEY secret is missing"; exit 1; fi
+          echo "PANDA_RS_PUB_KEY=$k" >>"$GITHUB_ENV"
+      - name: Patched source tree + version stamp
         if: steps.gate.outputs.run == 'true'
         shell: bash
         run: |
           pip3 install pillow
           client/scripts/apply.sh "$WORK"
+          client/scripts/check-build-env.sh
+          client/scripts/stamp-version.sh "$WORK" "$VERSION"
       - uses: actions/download-artifact@v4
         if: steps.gate.outputs.run == 'true'
         with: { name: bridge, path: client/work/rustdesk }
@@ -172,7 +222,8 @@ jobs:
         shell: bash
         working-directory: client/work/rustdesk
         env: { VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static }
-        run: $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
       - name: Build (cargo + flutter)
         if: steps.gate.outputs.run == 'true'
         shell: pwsh
@@ -181,6 +232,7 @@ jobs:
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           Move-Item ./flutter/build/windows/x64/runner/Release ./dist
           Get-ChildItem ./dist | Format-Table Name, Length
+          (Get-Item ./dist/PandaRemote.exe).VersionInfo | Format-List ProductName, CompanyName, ProductVersion, FileVersion, FileDescription, LegalCopyright
 
       - name: Import signing certificate
         id: cert
@@ -189,6 +241,7 @@ jobs:
         env:
           PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
         run: |
+          if ($env:DRY_RUN -eq 'true') { "enabled=false" >> $env:GITHUB_OUTPUT; Write-Host "::notice::dry run: code signing skipped"; exit 0 }
           if ([string]::IsNullOrEmpty($env:PFX_B64)) { "enabled=false" >> $env:GITHUB_OUTPUT; Write-Host "::warning::No code-signing certificate configured — building UNSIGNED (expect SmartScreen/AV warnings)."; exit 0 }
           [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx", [Convert]::FromBase64String($env:PFX_B64))
           "enabled=true" >> $env:GITHUB_OUTPUT
@@ -215,11 +268,16 @@ jobs:
           cp target/release/rustdesk-portable-packer.exe "../../../out/$N.exe"
       - uses: microsoft/setup-msbuild@v2
         if: steps.gate.outputs.run == 'true' && matrix.edition == 'service'
-      - name: Package MSI (service, Phase 7)
+      - name: Package MSI (service) + smoke-test MSIs
         if: steps.gate.outputs.run == 'true' && matrix.edition == 'service'
         shell: pwsh
         working-directory: client/work/rustdesk
-        run: ${{ github.workspace }}\client\installer\build-msi.ps1 -Dist .\dist -Version $env:VERSION -Out ${{ github.workspace }}\out
+        run: |
+          $msi = "${{ github.workspace }}\client\installer\build-msi.ps1"
+          & $msi -Dist .\dist -Version $env:VERSION -Out ${{ github.workspace }}\out
+          # Same binaries, two lower versions, for the install -> upgrade -> uninstall test.
+          & $msi -Dist .\dist -Version $env:SMOKE_OLD -Out ${{ github.workspace }}\smoke -FileName "smoke-$env:SMOKE_OLD.msi" -NoStableCopy
+          & $msi -Dist .\dist -Version $env:SMOKE_NEW -Out ${{ github.workspace }}\smoke -FileName "smoke-$env:SMOKE_NEW.msi" -NoStableCopy
       - name: Sign packaged artifacts
         if: steps.gate.outputs.run == 'true' && steps.cert.outputs.enabled == 'true'
         shell: pwsh
@@ -235,6 +293,56 @@ jobs:
           name: windows-${{ matrix.edition }}
           path: out/*
           if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.dry_run == 'true' && 7 || 30 }}
+      - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.run == 'true' && matrix.edition == 'service'
+        with: { name: msi-smoke, path: smoke/*.msi, if-no-files-found: error, retention-days: 7 }
+
+  windows-smoke:
+    # Silent install -> upgrade with the same command line -> silent uninstall, on a clean
+    # runner, against a local stand-in for the Panda Remote API.
+    needs: [prepare, windows]
+    if: needs.prepare.outputs.build_service == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: msi-smoke, path: smoke }
+      - name: Stand-in API (hosts entry + trusted test certificate)
+        shell: bash
+        run: |
+          host="${PANDA_API_SERVER#https://}"; host="${host%%/*}"; host="${host%%:*}"
+          echo "API_HOST=$host" >>"$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/api"
+          MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$host" \
+            -addext "subjectAltName=DNS:$host" -keyout "$RUNNER_TEMP/api/key.pem" -out "$RUNNER_TEMP/api/cert.pem"
+      - name: Trust the test certificate, point the API host at this runner
+        shell: pwsh
+        run: |
+          Import-Certificate -FilePath "$env:RUNNER_TEMP\api\cert.pem" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          Add-Content -Path "$env:windir\System32\drivers\etc\hosts" -Value "`n127.0.0.1 $env:API_HOST"
+          Start-Process python -ArgumentList @("client\installer\smoke\fake_api.py", "--cert", "$env:RUNNER_TEMP\api\cert.pem",
+            "--key", "$env:RUNNER_TEMP\api\key.pem", "--log", "$env:RUNNER_TEMP\api\calls.jsonl") -WindowStyle Hidden
+          Start-Sleep 3
+          $r = Invoke-RestMethod -Method Post -Uri "https://$env:API_HOST/api/panda/ping" -Body "{}" -ContentType "application/json"
+          Write-Host "stand-in API answering on https://$env:API_HOST"
+      - name: Install, upgrade, uninstall
+        shell: pwsh
+        run: |
+          client\installer\smoke\smoke-test.ps1 -Old "smoke\smoke-$env:SMOKE_OLD.msi" -New "smoke\smoke-$env:SMOKE_NEW.msi" `
+            -OldVersion $env:SMOKE_OLD -NewVersion $env:SMOKE_NEW -AppVersion $env:VERSION `
+            -CallLog "$env:RUNNER_TEMP\api\calls.jsonl" -Logs "$env:RUNNER_TEMP\smoke-logs"
+      - name: Collect logs
+        if: always()
+        shell: pwsh
+        run: Copy-Item "$env:RUNNER_TEMP\api\calls.jsonl" "$env:RUNNER_TEMP\smoke-logs\" -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: msi-smoke-logs, path: "${{ runner.temp }}/smoke-logs", retention-days: 14 }
 
   linux:
     needs: [prepare, bridge]
@@ -245,12 +353,19 @@ jobs:
         edition: [support, technician]
     env:
       PANDA_EDITION: ${{ matrix.edition }}
-      PANDA_RS_PUB_KEY: ${{ secrets.PANDA_RS_PUB_KEY }}
       PANDA_VERSION: ${{ needs.prepare.outputs.version }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       CARGO_FEATURES: flutter,unix-file-copy-paste
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
+      - name: Server key (secret, or a throwaway key for dry runs)
+        env: { REAL_KEY: "${{ secrets.PANDA_RS_PUB_KEY }}" }
+        run: |
+          if [[ -n "$REAL_KEY" ]]; then k="$REAL_KEY"
+          elif [[ "$DRY_RUN" == true ]]; then k="$(head -c32 /dev/urandom | base64)"; echo "::notice::throwaway server key (dry run)"
+          else echo "::error::PANDA_RS_PUB_KEY secret is missing"; exit 1; fi
+          echo "PANDA_RS_PUB_KEY=$k" >>"$GITHUB_ENV"
       - name: Install prerequisites
         run: |
           sudo apt-get update -y
@@ -259,7 +374,9 @@ jobs:
             libpulse-dev libva-dev libvdpau-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxdo-dev libxfixes-dev libpam0g-dev llvm-dev nasm ninja-build pkg-config python3-pil
       - name: Patched source tree
-        run: client/scripts/apply.sh "$WORK"
+        run: |
+          client/scripts/apply.sh "$WORK"
+          client/scripts/check-build-env.sh
       - uses: actions/download-artifact@v4
         with: { name: bridge, path: client/work/rustdesk }
       - uses: dtolnay/rust-toolchain@master
@@ -270,32 +387,47 @@ jobs:
         with: { vcpkgDirectory: /opt/vcpkg-panda, vcpkgGitCommitId: "${{ env.VCPKG_COMMIT_ID }}" }
       - name: vcpkg dependencies
         working-directory: client/work/rustdesk
-        run: $VCPKG_ROOT/vcpkg install --triplet x64-linux --x-install-root="$VCPKG_ROOT/installed"
-      - name: Build (bridge already generated)
         run: |
-          # build-steps.sh linux regenerates the bridge only when it is missing
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-linux --x-install-root="$VCPKG_ROOT/installed"
+      - name: Build (bridge already generated; build-steps stamps the version)
+        run: |
           SKIP_BRIDGE=1 client/scripts/build-steps.sh linux "$WORK" out
           case "$PANDA_EDITION" in support) N=panda-remote-support;; technician) N=panda-remote-technician;; esac
-          cp out/panda-remote-$PANDA_EDITION-$PANDA_VERSION-linux-x86_64.tar.gz out/$N-linux-x86_64.tar.gz
+          cp "out/panda-remote-$PANDA_EDITION-$PANDA_VERSION-linux-x86_64.tar.gz" "out/$N-linux-x86_64.tar.gz"
       - uses: actions/upload-artifact@v4
-        with: { name: "linux-${{ matrix.edition }}", path: out/*, if-no-files-found: error }
+        with:
+          name: linux-${{ matrix.edition }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.dry_run == 'true' && 7 || 30 }}
 
   macos:
-    # Experimental until the Windows build is verified in the field (see docs/ci-and-signing.md).
-    if: github.event_name == 'workflow_dispatch' && inputs.build_macos
+    # Experimental until verified on a real Mac (docs/build-and-release.md). Attempted in
+    # every dry run; a failure here does not fail the run or block publishing.
     needs: [prepare, bridge]
-    runs-on: macos-13
+    if: needs.prepare.outputs.build_macos == 'true'
+    continue-on-error: true
+    runs-on: macos-15-intel
     env:
       PANDA_EDITION: support
-      PANDA_RS_PUB_KEY: ${{ secrets.PANDA_RS_PUB_KEY }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      PANDA_VERSION: ${{ needs.prepare.outputs.version }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - name: Patched source tree
+      - name: Server key (secret, or a throwaway key for dry runs)
+        env: { REAL_KEY: "${{ secrets.PANDA_RS_PUB_KEY }}" }
+        run: |
+          if [[ -n "$REAL_KEY" ]]; then k="$REAL_KEY"
+          elif [[ "$DRY_RUN" == true ]]; then k="$(head -c32 /dev/urandom | base64)"; echo "::notice::throwaway server key (dry run)"
+          else echo "::error::PANDA_RS_PUB_KEY secret is missing"; exit 1; fi
+          echo "PANDA_RS_PUB_KEY=$k" >>"$GITHUB_ENV"
+      - name: Patched source tree + version stamp
         run: |
           pip3 install pillow
           client/scripts/apply.sh "$WORK"
+          client/scripts/stamp-version.sh "$WORK" "$VERSION"
       - uses: actions/download-artifact@v4
         with: { name: bridge, path: client/work/rustdesk }
       - uses: dtolnay/rust-toolchain@master
@@ -308,7 +440,7 @@ jobs:
         working-directory: client/work/rustdesk
         run: |
           brew install nasm create-dmg
-          $VCPKG_ROOT/vcpkg install --triplet x64-osx --x-install-root="$VCPKG_ROOT/installed"
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-osx --x-install-root="$VCPKG_ROOT/installed"
           (cd flutter && flutter pub get --enforce-lockfile)
           python3 ./build.py --flutter --hwcodec --unix-file-copy-paste
           mkdir -p ../../../out
@@ -316,11 +448,52 @@ jobs:
             --app-drop-link 460 180 "../../../out/PandaRemoteSupport-$VERSION-macos-x64.dmg" "flutter/build/macos/Build/Products/Release/Panda Remote.app"
           cp "../../../out/PandaRemoteSupport-$VERSION-macos-x64.dmg" ../../../out/PandaRemoteSupport.dmg
       - uses: actions/upload-artifact@v4
-        with: { name: macos-support, path: out/*, if-no-files-found: error }
+        with: { name: macos-support, path: out/*, if-no-files-found: error, retention-days: 7 }
+
+  portal-bundle:
+    # Lays the release out exactly as the server keeps it and verifies it: every file
+    # hashed, SHA256SUMS.txt == manifest.json == files, every portal download link
+    # resolves. The result (artifact portal-release-<ver>) is what publish uploads.
+    needs: [prepare, windows, linux, macos]
+    if: always() && needs.windows.result == 'success' && needs.linux.result == 'success'
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Stage release
+        run: |
+          rm -rf artifacts/bridge artifacts/msi-smoke artifacts/msi-smoke-logs
+          python3 portal/scripts/stage-release.py artifacts "$VERSION" bundle
+      - name: Verify release + portal links
+        run: |
+          req="PandaRemoteSupport.exe PandaRemoteTechnician.exe panda-remote-support-linux-x86_64.tar.gz panda-remote-technician-linux-x86_64.tar.gz"
+          [[ "${{ needs.prepare.outputs.build_service }}" == true ]] && req="$req PandaRemoteService.msi"
+          read -r -a reqs <<<"$req"
+          python3 portal/scripts/check-release.py "bundle/releases/$VERSION/current" --require "${reqs[@]}"
+          python3 portal/scripts/check-release.py "bundle/releases/$VERSION"
+          # Simulate the server: live set at the top, release kept under releases/.
+          mkdir -p sim/releases && cp -a "bundle/releases/$VERSION" sim/releases/
+          cp -a "bundle/releases/$VERSION/current/." sim/
+          python3 portal/scripts/check-release.py sim --require "${reqs[@]}"
+          {
+            echo "### Release $VERSION"
+            echo '```'; cat "bundle/releases/$VERSION/current/SHA256SUMS.txt"; echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portal-release-${{ needs.prepare.outputs.version }}
+          path: bundle/
+          retention-days: ${{ needs.prepare.outputs.dry_run == 'true' && 7 || 90 }}
 
   publish:
-    needs: [prepare, windows, linux]
-    if: always() && needs.windows.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.publish)
+    needs: [prepare, portal-bundle, windows-smoke]
+    if: >-
+      always() && needs.prepare.outputs.publish == 'true' && needs.portal-bundle.result == 'success' &&
+      (needs.windows-smoke.result == 'success' || needs.windows-smoke.result == 'skipped')
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -330,13 +503,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v4
-        with: { path: artifacts }
-      - name: Collect + checksums
-        run: |
-          mkdir -p downloads
-          find artifacts -type f ! -path 'artifacts/bridge/*' -exec cp {} downloads/ \;
-          python3 portal/scripts/make-manifest.py downloads "$VERSION"
-          cat downloads/SHA256SUMS.txt
+        with: { name: "portal-release-${{ needs.prepare.outputs.version }}", path: bundle }
       - name: Publish to portal
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -347,14 +514,19 @@ jobs:
           install -d -m 700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" >~/.ssh/id_ed25519; chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >~/.ssh/known_hosts
-          # Binaries first, manifest/sums last so the page never lists a file that is not there yet.
-          rsync -rtv --exclude manifest.json --exclude SHA256SUMS.txt downloads/ "pandadeploy@$DEPLOY_HOST:"
-          rsync -rtv downloads/manifest.json downloads/SHA256SUMS.txt "pandadeploy@$DEPLOY_HOST:"
+          R="bundle/releases/$VERSION"
+          # 1. the whole release, kept for rollback (server: portal/downloads/releases/<ver>/)
+          rsync -rt "$R" "pandadeploy@$DEPLOY_HOST:releases/"
+          # 2. go live: binaries first, manifest/sums last so the page never lists a missing file
+          rsync -rtv --exclude manifest.json --exclude SHA256SUMS.txt "$R/current/" "pandadeploy@$DEPLOY_HOST:"
+          rsync -rtv "$R/current/manifest.json" "$R/current/SHA256SUMS.txt" "pandadeploy@$DEPLOY_HOST:"
           rm -f ~/.ssh/id_ed25519
+          echo "Live: $VERSION. Roll back on the server with: sudo server/scripts/rollback.sh portal" >>"$GITHUB_STEP_SUMMARY"
       - name: GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh release create "v$VERSION" downloads/* --repo "$GITHUB_REPOSITORY" \
+          find "bundle/releases/$VERSION" -maxdepth 1 -type f -print0 | xargs -0 \
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" \
             --title "Panda Remote $VERSION" \
-            --notes "Panda Remote $VERSION. Corresponding source: this repository at tag v$VERSION (patch set on RustDesk $(. client/UPSTREAM; echo $RUSTDESK_TAG)). SHA-256 checksums in SHA256SUMS.txt."
+            --notes "Panda Remote $VERSION. Corresponding source: this repository at tag v$VERSION (patch set on RustDesk $(. client/UPSTREAM; echo "$RUSTDESK_TAG")). SHA-256 checksums in SHA256SUMS.txt."

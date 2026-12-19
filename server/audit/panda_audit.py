@@ -20,7 +20,11 @@ For every event posted by a Panda Remote client (the machine being supported) it
      webhook) when an authorized session starts ("notify on connect"; Teams/Slack/n8n).
 
 It also serves the Panda Remote Service (unattended) endpoints /api/panda/* — see
-panda_unattended.py.
+panda_unattended.py — and guards sign-in: Caddy sends /api/login (technicians) and
+/api/admin/login (admin UI) here; panda_guard.py rate-limits them per address and locks
+an account (or an address) after repeated failures before rustdesk-api ever sees the
+password. Enrollment and the RMM hook get the same per-address lockout. Every refusal
+and lockout is written to the audit chain.
 
 Standard library only. Configuration via environment:
     LISTEN=0.0.0.0:8080  UPSTREAM=http://api:21114  DATA_DIR=/data
@@ -34,9 +38,11 @@ import logging
 import os
 import sqlite3
 import threading
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import panda_guard
 import panda_unattended
 
 LISTEN = os.environ.get("LISTEN", "0.0.0.0:8080")
@@ -259,9 +265,11 @@ class Handler(BaseHTTPRequestHandler):
         peer = self.client_address[0]
         try:
             if ipaddress.ip_address(peer) in TRUST_PROXY:
+                # Caddy (the only proxy in front of us) sets/appends the real peer
+                # address; earlier entries come from the client and are not trusted.
                 xff = self.headers.get("X-Forwarded-For", "")
                 if xff:
-                    return xff.split(",")[0].strip()
+                    return xff.split(",")[-1].strip()
         except ValueError:
             pass
         return peer
@@ -284,12 +292,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             return self.reply(200, b"ok", "text/plain")
         if self.path == "/api/panda/rmm/devices":
-            return self.reply_json(*UNATTENDED.rmm_devices(self.bearer()))
+            ip = self.client_ip()
+            if not GUARD.rate_ok("panda", ip) or GUARD.locked("rmm-ip", ip):
+                return self.reply_json(429, {"error": "too many requests"})
+            code, res = UNATTENDED.rmm_devices(self.bearer())
+            if code == 401:
+                GUARD.fail("rmm-ip", ip, ip=ip)
+            return self.reply_json(code, res)
         self.reply(404, b"not found", "text/plain")
 
     def do_POST(self):
         if self.path.startswith("/api/panda/"):
             return self.panda_post()
+        if self.path in LOGIN_PATHS:
+            return self.login_post()
         if self.path not in ("/api/audit/conn", "/api/audit/file"):
             return self.reply(404, b"not found", "text/plain")
         n = int(self.headers.get("Content-Length") or 0)
@@ -345,6 +361,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, b'{"error":"bad json"}')
         ip = self.client_ip()
         route = self.path[len("/api/panda/"):]
+        if not GUARD.rate_ok("enroll" if route == "enroll" else "panda", ip):
+            return self.reply_json(429, {"error": "too many requests, retry later", "allow": False})
+        if route == "enroll":
+            left = GUARD.locked("enroll-ip", ip)
+            if left:
+                return self.reply_json(429, {"error": f"too many failed enrollments from this address; retry in {left} s"})
         try:
             if route == "enroll":
                 res = UNATTENDED.enroll(body, ip)
@@ -359,7 +381,73 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             log.exception("panda %s failed", route)
             res = (500, {"error": "server error", "allow": False})
+        if route == "enroll":
+            if res[0] in (400, 403, 409):
+                GUARD.fail("enroll-ip", ip, ip=ip, site=str(body.get("site"))[:64])
+            elif res[0] == 200:
+                GUARD.success("enroll-ip", ip)
         self.reply_json(*res)
+
+    def login_post(self):
+        """Technician (/api/login) and admin (/api/admin/login) sign-in, proxied to
+        rustdesk-api behind per-account and per-IP lockout plus a request-rate limit."""
+        admin = self.path == "/api/admin/login"
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > MAX_BODY:
+            return self.reply(413, b'{"error":"bad size"}')
+        raw = self.rfile.read(n)
+        try:
+            body = json.loads(raw)
+            user = str(body.get("username") or "").strip().lower()[:128] if isinstance(body, dict) else ""
+        except ValueError:
+            user = ""
+        ip = self.client_ip()
+        ukey = ("admin:" if admin else "") + user
+
+        def refuse(msg, seconds):
+            GUARD.chain({"kind": "security", "action": "login-refused", "admin": admin,
+                         "username": user, "ip": ip, "reason": msg})
+            text = f"{msg} Try again in {max(1, seconds // 60)} min, or ask a Panda admin to unlock it."
+            if admin:
+                return self.reply_json(429, {"code": 429, "message": text, "data": None})
+            return self.reply_json(429, {"error": text})
+
+        if not GUARD.rate_ok("login", ip):
+            return refuse("Too many sign-in requests from this network.", 60)
+        left = GUARD.locked("login-ip", ip)
+        if left:
+            return refuse("Too many failed sign-ins from this network.", left)
+        left = GUARD.locked("login-user", ukey)
+        if left:
+            return refuse("This account is temporarily locked after repeated failed sign-ins.", left)
+
+        req = urllib.request.Request(UPSTREAM + self.path, data=raw, method="POST", headers={
+            "Content-Type": self.headers.get("Content-Type", "application/json"),
+            "User-Agent": self.headers.get("User-Agent", "panda-audit"),
+            "X-Forwarded-For": ip})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                status, out, ctype = r.status, r.read(), r.headers.get("Content-Type", "application/json")
+        except urllib.error.HTTPError as e:
+            status, out, ctype = e.code, e.read(), e.headers.get("Content-Type", "application/json")
+        except Exception as e:
+            log.warning("login upstream failed: %s", e)
+            return self.reply_json(502, {"error": "sign-in service unavailable"})
+        try:
+            res = json.loads(out)
+        except ValueError:
+            res = {}
+        ok = status == 200 and isinstance(res, dict) and (
+            res.get("code") == 0 if admin else bool(res.get("access_token")))
+        if ok:
+            GUARD.success("login-user", ukey)
+            GUARD.chain({"kind": "security", "action": "login", "admin": admin, "username": user, "ip": ip})
+        else:
+            GUARD.chain({"kind": "security", "action": "login-failed", "admin": admin,
+                         "username": user, "ip": ip, "status": status})
+            GUARD.fail("login-user", ukey, ip=ip, username=user)
+            GUARD.fail("login-ip", ip, ip=ip)
+        self.reply(status, out, ctype)
 
 
 def locked_chain(record):
@@ -368,13 +456,16 @@ def locked_chain(record):
 
 
 UNATTENDED = None
+GUARD = None
+LOGIN_PATHS = ("/api/login", "/api/admin/login")
 
 
 def main():
-    global UNATTENDED
+    global UNATTENDED, GUARD
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     init()
     UNATTENDED = panda_unattended.Unattended(db, UPSTREAM, locked_chain)
+    GUARD = panda_guard.Guard(db, lambda r: locked_chain({"received_at": now(), **r}))
     host, port = LISTEN.rsplit(":", 1)
     srv = ThreadingHTTPServer((host, int(port)), Handler)
     log.info("panda-audit listening on %s, upstream %s, notify=%s", LISTEN, UPSTREAM, bool(NOTIFY_URL))

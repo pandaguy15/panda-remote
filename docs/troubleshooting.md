@@ -19,10 +19,13 @@ Start with `sudo /opt/panda-remote/server/healthcheck.sh`. It checks most server
 
 | Symptom | Fix |
 |---|---|
-| Can't sign in | Account disabled (`panda-admin tech enable`), token expired, IP banned after too many failures (`API_BAN_THRESHOLD`; wait or restart `api`) |
+| Can't sign in: "account locked" / "too many failed sign-ins" | Lockout after 5 failures (15 min) or 20 from one network (1 h). `sudo server/scripts/panda-admin.sh lock list`, then `lock clear --user NAME` or `--ip ADDR` |
+| Can't sign in (other) | Account disabled (`panda-admin tech enable`), token expired, rustdesk-api's own ban (`API_BAN_THRESHOLD`; wait or restart `api`) |
 | Unattended "Access denied: …" | See the table in [technician-guide.md](technician-guide.md) |
 | Shared client address book missing | `panda-admin site grant <client> --group technicians`, then sign out and back in |
 | "Failed to secure tcp: deadline has elapsed" on every connection once signed in | An upstream client build without our patch 0004 hook: it hands the sign-in token to hbbs and then waits for a key exchange the open-source hbbs never starts. Panda builds send no token to hbbs (`panda::rendezvous_token`); after an upstream merge, check that hook is still in `src/ui_session_interface.rs` |
+| Device enroll refused "already enrolled from another machine" (409) | The ID is enrolled from a different PC (cloned image?). If it's legitimate: `panda-admin device forget ID`, then reinstall |
+| Enrollment "too many failed enrollments from this address" (429) | Several bad/expired tokens from one site network. Wait 15 minutes or `panda-admin lock clear --ip ADDR`, and issue a fresh token |
 | Unattended device stays "enrollment pending: server unreachable" | Caddy must route `/api/panda/*` to `audit` (our Caddyfile does). Check `curl https://remote.pandatechs.com/api/panda/rmm/devices` answers JSON, not a 404 page |
 | Slow / laggy session | Probably relayed. Check UDP 21116 is open on both sides so peer-to-peer can work, and check the VM's bandwidth |
 
@@ -31,7 +34,13 @@ Start with `sudo /opt/panda-remote/server/healthcheck.sh`. It checks most server
 | Symptom | Fix |
 |---|---|
 | Caddy has no certificate | DNS must point at the VM, and port 80 must be open from the internet. `docker compose logs caddy` |
-| `/_admin` returns 403 | Your IP isn't in `ADMIN_ALLOW_CIDRS`. Edit `.env`, then `docker compose up -d caddy` |
+| `/_admin` returns 403 | Fail-closed allowlist. `sudo scripts/admin-allow.sh --check` shows what is configured. Add your public IP to `ADMIN_ALLOW_CIDRS` in `.env` and run `sudo scripts/admin-allow.sh`, or use the SSH tunnel (`ssh -L 8081:127.0.0.1:8081 …`, then `http://localhost:8081/_admin/`) |
+| Admin sign-in says "too many failed sign-ins" | `panda-admin lock clear --admin-user admin` |
+| Healthcheck: "BACKUP_AGE_RECIPIENTS empty" / backup failed | Re-run `install.sh` (creates the key pair), or put your own age public key in `.env`. `journalctl -u panda-remote-backup` |
+| Healthcheck: "OFF-BOX COPY FAILED" | `BACKUP_RSYNC_TARGET` unreachable or its ssh key/host key changed. The local encrypted backup was still written |
+| Lost the backup identity file | Existing backups can't be decrypted. Create a new key pair (`age-keygen`), set `BACKUP_AGE_RECIPIENTS`, run `backup.sh` now and store the new key offline |
+| Portal shows the wrong version after a release | `sudo scripts/portal-release.sh list`; `sudo scripts/rollback.sh portal [VERSION]` |
+| Bad server update | `sudo scripts/rollback.sh stack` (add `--with-data IDENTITY` if the database changed) |
 | hbbr allows foreign clients | Must run with `-k _` (it does in our compose). hbbs enforces the key by default, hbbr does **not** without `-k _` |
 | `panda-admin` "PANDA_SVC_ADMIN_PASSWORD not set" or "login failed" | Re-run `server/install.sh` (it recreates or resets the `panda-svc` account) |
 | Audit report empty | Clients post to `PANDA_API_SERVER/api/audit/conn`: check `docker compose logs audit` and Caddy access log for `/api/audit` |
@@ -46,3 +55,6 @@ Start with `sudo /opt/panda-remote/server/healthcheck.sh`. It checks most server
 | `git am` fails in apply.sh | Upstream changed: see [upstream-updates.md](upstream-updates.md) |
 | vcpkg / aom build errors on Linux | Don't force system CMake (`VCPKG_FORCE_SYSTEM_BINARIES`). The builder image lets vcpkg fetch its own |
 | pub get / git clone timeouts | Transient network. Re-run |
+| `windows-smoke` fails | Download the `msi-smoke-logs` artifact. `1-install.log` / `2-upgrade.log` / `3-uninstall.log` are msiexec verbose logs (search for `Return value 3`); `calls.jsonl` shows what the service sent to the stand-in API; the snapshot folders hold the (redacted) service config after each step |
+| `portal-bundle` fails | `check-release.py` names the missing or mismatching file: usually an artifact name changed in a build job |
+| macOS job fails in a dry run | Expected while macOS is experimental; it doesn't block anything |

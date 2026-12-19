@@ -6,7 +6,7 @@
 #
 # Checks: containers up, rendezvous/relay ports listening, key pair present and
 # matching what hbbs serves, portal + API reachable over HTTPS, certificate
-# lifetime, disk space.
+# lifetime, admin allowlist, encrypted backups, kept releases, disk space.
 set -uo pipefail
 
 SERVER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,7 +70,37 @@ if [[ -z "${TLS_MODE:-}" ]]; then
   fi
 fi
 
-# 7. disk
+# 7. admin allowlist (fail-closed) in sync with .env
+if chk="$(scripts/admin-allow.sh --check 2>&1)"; then
+  have=0; [[ -f data/caddy-allow.d/admin-allow.caddy ]] && have=1
+  want=0; [[ "$chk" == *" ok: "* ]] && want=1
+  if [[ $have -eq $want ]] && { [[ $want -eq 0 ]] || grep -qF "remote_ip ${chk#*ok: }" data/caddy-allow.d/admin-allow.caddy; }; then
+    ok "admin UI allowlist: ${chk#ADMIN_ALLOW_CIDRS }"
+  else
+    bad "admin allowlist out of sync with .env: run sudo scripts/admin-allow.sh"
+  fi
+else
+  bad "ADMIN_ALLOW_CIDRS invalid (admin UI closed): $(tail -n1 <<<"$chk")"
+fi
+
+# 8. encrypted backups
+BDIR="${BACKUP_DIR:-/var/backups/panda-remote}"
+newest="$(ls -1t "$BDIR"/panda-remote-*.tar.age 2>/dev/null | head -n1)"
+if [[ -z "${BACKUP_AGE_RECIPIENTS:-}" ]]; then
+  bad "BACKUP_AGE_RECIPIENTS empty: backups are NOT running (re-run install.sh)"
+elif [[ -z "$newest" ]]; then
+  note "no encrypted backup yet (first one runs at 02:45, or: sudo scripts/backup.sh)"
+else
+  age_h=$(( ( $(date +%s) - $(stat -c %Y "$newest") ) / 3600 ))
+  (( age_h < 30 )) && ok "latest backup ${age_h}h old: $(basename "$newest")" || bad "latest backup is ${age_h}h old ($newest)"
+fi
+[[ -f /root/panda-remote-backup-key.txt ]] && note "backup private key still on this server: store it offline, then: sudo shred -u /root/panda-remote-backup-key.txt"
+
+# 9. download portal releases (rollback needs >= 2)
+rels="$(find ../portal/downloads/releases -mindepth 2 -maxdepth 2 -name manifest.json 2>/dev/null | wc -l)"
+if (( rels >= 2 )); then ok "$rels client releases kept for rollback"; else note "$rels client release(s) on the portal: no rollback target yet"; fi
+
+# 10. disk
 use="$(df --output=pcent "$SERVER_DIR" | tail -1 | tr -dc '0-9')"
 (( use < 85 )) && ok "disk ${use}% used" || bad "disk ${use}% used"
 

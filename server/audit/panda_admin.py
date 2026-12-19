@@ -12,13 +12,17 @@ Run on the server through the wrapper:   sudo server/scripts/panda-admin.sh <com
   site grant NAME (--user USERNAME | --group GROUPNAME)     technician/group may see + connect
   site revoke-grant NAME (--user USERNAME | --group GROUPNAME)
   token create SITE [--days 14] [--uses 250] [--note TEXT]  prints token + silent install line
+                                            (every token expires: 1-90 days; 1-5000 uses; --uses 1 = single-use)
   token list [SITE]
   token revoke TOKEN_PREFIX
   device list [--site SITE] [--all]
   device revoke DEVICE_ID [--by NAME]       immediate: next connect is refused, AB entry removed
   device unrevoke DEVICE_ID                 allow re-enrollment
+  device forget DEVICE_ID                   delete the record (lets another machine enroll this ID)
   tech revoke USERNAME                      disable the rustdesk-api user + kill all tokens
   tech enable USERNAME
+  lock list                                 sign-in / enrollment lockouts in force
+  lock clear (--user USERNAME | --admin-user USERNAME | --ip ADDRESS)
   bootstrap                                 (install.sh) create/refresh the panda-svc API account
 """
 import argparse
@@ -169,6 +173,10 @@ def site_revoke_grant(a, api):
 
 # ------------------------------------------------------------------ tokens
 def token_create(a, api):
+    if not 1 <= a.days <= 90:
+        die("--days must be 1-90 (tokens always expire)")
+    if not 1 <= a.uses <= 5000:
+        die("--uses must be 1-5000 (use 1 for a single machine)")
     with db() as con:
         if not con.execute("SELECT 1 FROM sites WHERE name=? AND disabled=0", (a.site,)).fetchone():
             die("no such (enabled) site")
@@ -240,6 +248,48 @@ def device_unrevoke(a, api):
         die("no such device")
     audit("device-unrevoke", device_id=a.device_id)
     print("un-revoked. Re-enroll the device (reinstall with a fresh token) to restore its address book entry.")
+
+
+def device_forget(a, api):
+    with db() as con:
+        d = con.execute("SELECT ab_row_id FROM devices WHERE device_id=?", (a.device_id,)).fetchone()
+        if not d:
+            die("no such device")
+        con.execute("DELETE FROM intents WHERE device_id=?", (a.device_id,))
+        con.execute("DELETE FROM devices WHERE device_id=?", (a.device_id,))
+    try:
+        api.delete_device(d[0])
+    except Exception as e:
+        print(f"warning: address book entry not removed ({e}); remove it in the admin UI")
+    audit("device-forget", device_id=a.device_id)
+    print(f"device {a.device_id} forgotten: any machine with a valid token for its site may enroll this ID now.")
+
+
+# ------------------------------------------------------------------ lockouts
+def _guard():
+    import panda_guard
+    return panda_guard.Guard(lambda: db(), lambda r: audit(
+        "guard-" + str(r.get("action", "")), **{k: v for k, v in r.items() if k != "action"}))
+
+
+def lock_list(a, api):
+    import time as _t
+    rows = [{"kind": r[0], "key": r[1], "minutes_left": int((r[2] - _t.time()) // 60) + 1, "reason": r[3]}
+            for r in _guard().list_locks()]
+    table(rows, ["kind", "key", "minutes_left", "reason"])
+
+
+def lock_clear(a, api):
+    if a.user:
+        kind, key = "login-user", a.user.lower()
+    elif a.admin_user:
+        kind, key = "login-user", "admin:" + a.admin_user.lower()
+    else:
+        kind, key = None, a.ip
+    g = _guard()
+    n = g.clear(kind, key) if kind else sum(g.clear(k, key) for k in ("login-ip", "enroll-ip", "rmm-ip"))
+    audit("lock-clear", kind=kind or "ip", key=key, cleared=n)
+    print(f"cleared {n} lock(s) for {key}")
 
 
 # ------------------------------------------------------------------ technicians
@@ -359,12 +409,24 @@ def main():
     x = d.add_parser("unrevoke")
     x.add_argument("device_id")
     x.set_defaults(fn=device_unrevoke)
+    x = d.add_parser("forget")
+    x.add_argument("device_id")
+    x.set_defaults(fn=device_forget)
 
     h = sub.add_parser("tech").add_subparsers(dest="cmd", required=True)
     for name, fn in (("revoke", tech_revoke), ("enable", tech_enable)):
         x = h.add_parser(name)
         x.add_argument("username")
         x.set_defaults(fn=fn)
+
+    lk = sub.add_parser("lock").add_subparsers(dest="cmd", required=True)
+    lk.add_parser("list").set_defaults(fn=lock_list)
+    x = lk.add_parser("clear")
+    g = x.add_mutually_exclusive_group(required=True)
+    g.add_argument("--user")
+    g.add_argument("--admin-user")
+    g.add_argument("--ip")
+    x.set_defaults(fn=lock_clear)
 
     sub.add_parser("bootstrap").set_defaults(fn=bootstrap)
 
