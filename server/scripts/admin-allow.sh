@@ -3,6 +3,7 @@
 #
 #   sudo server/scripts/admin-allow.sh            validate, write, restart Caddy if changed
 #   sudo server/scripts/admin-allow.sh --check    validate only (exit 1 if invalid)
+# ADMIN_ALLOW_CIDRS="none" (or empty) = closed to the internet; SSH tunnel only.
 #
 # FAIL-CLOSED. Caddy never reads ADMIN_ALLOW_CIDRS: it imports data/caddy-allow.d/*.caddy.
 #   * empty value            -> no snippet -> /_admin and /api/admin answer 403 to everyone
@@ -19,10 +20,14 @@ DIR=data/caddy-allow.d
 SNIP="$DIR/admin-allow.caddy"
 
 raw=""
-if [[ -f .env ]]; then
+if [[ -n "${ADMIN_ALLOW_CIDRS_CANDIDATE+x}" ]]; then
+  raw="$ADMIN_ALLOW_CIDRS_CANDIDATE"     # install.sh: validate a value before saving it (--check)
+elif [[ -f .env ]]; then
   raw="$(sed -n 's/^ADMIN_ALLOW_CIDRS=//p' .env | tail -n1)"
 fi
 raw="${raw%\"}"; raw="${raw#\"}"; raw="${raw%\'}"; raw="${raw#\'}"
+# "none" = deliberately no internet access to the admin UI (SSH tunnel only)
+[[ "${raw,,}" == "none" ]] && raw=""
 
 set +e
 norm="$(python3 - "$raw" <<'PY'

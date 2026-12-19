@@ -1,0 +1,540 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""panda-ops — the ONLY thing the 'pandaops' SSH user can run (as root, via sudo).
+
+Installed by server/install.sh as /usr/local/sbin/panda-ops (root:root 0755) and used as
+the forced command of pandaops' SSH key, so that key has no shell at all:
+
+    ssh pandaops@remote.pandatechs.com status
+    ssh pandaops@remote.pandatechs.com errors --since 24h
+    git bundle create - v0.7.0..v0.7.1 v0.7.1 | ssh pandaops@remote.pandatechs.com deploy v0.7.1 --bundle --reason "fix X"
+
+Read-only (sanitized output, never secrets or customer data):
+  help | version | status | health | smoke | cert | pubkey | sessions | audit-verify | backup-status
+  errors [--since 24h] | logs SERVICE [--since 1h] [--lines 200] | security [--since 24h]
+  journal UNIT [--lines 100] | unit-status UNIT | releases | deploy-log [N] | firewall
+Changes (each one is recorded in data/deploy/ops-actions.jsonl):
+  restart SERVICE | pull | up | deploy REF [--bundle] [--security] [--reason TEXT] [--wait MIN]
+  rollback [--to N] [--reason TEXT]
+
+Deliberately impossible: reading data/keys, .env, databases, address books, passwords,
+backups' contents or raw customer data; deleting data; firewall / SSH / user changes;
+anything outside the panda-remote stack. Sanitizing: IPs and device IDs become stable
+non-reversible tags (ip#1a2b3c, id#4d5e6f), e-mail addresses and long tokens are removed.
+"""
+import datetime as dt
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+SELF = "/usr/local/sbin/panda-ops"
+CONF = "/etc/panda-remote/ops.conf"
+SALT_FILE = "/etc/panda-remote/ops-salt"
+SERVICES = ("hbbs", "hbbr", "api", "audit", "caddy")
+UNIT_RE = re.compile(r"^(panda-remote-[a-z0-9-]+\.(service|timer)|docker\.service)$")
+REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+SINCE_RE = re.compile(r"^\d{1,4}[mhd]$")
+
+
+# ------------------------------------------------------------------ privilege hop
+def hop_to_root():
+    """Non-root (SSH forced command): re-run through sudo with the requested arguments."""
+    raw = os.environ.get("SSH_ORIGINAL_COMMAND")
+    args = shlex.split(raw) if raw is not None else sys.argv[1:]
+    if args and os.path.basename(args[0]) in ("panda-ops", SELF):
+        args = args[1:]
+    os.execv("/usr/bin/sudo", ["sudo", "-n", SELF] + args)
+
+
+# ------------------------------------------------------------------ config / helpers
+def conf():
+    c = {"SERVER_DIR": "/opt/panda-remote/server"}
+    try:
+        for line in open(CONF):
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.strip().split("=", 1)
+                c[k] = v.strip().strip('"')
+    except OSError:
+        pass
+    return c
+
+
+C = {}
+SERVER = ""
+
+
+def env_value(key):
+    """Only non-secret keys may be read from .env."""
+    allowed = {"PANDA_DOMAIN", "TLS_MODE", "BACKUP_DIR", "RUSTDESK_SERVER_VERSION", "RUSTDESK_API_VERSION",
+               "CADDY_VERSION", "PYTHON_IMAGE_VERSION", "BACKUP_RSYNC_TARGET", "RELEASES_KEEP", "TZ"}
+    assert key in allowed
+    try:
+        with open(os.path.join(SERVER, ".env")) as f:
+            for line in f:
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return ""
+
+
+def salt():
+    try:
+        return open(SALT_FILE, "rb").read()
+    except OSError:
+        s = os.urandom(32)
+        os.makedirs(os.path.dirname(SALT_FILE), exist_ok=True)
+        with open(SALT_FILE, "wb") as f:
+            f.write(s)
+        os.chmod(SALT_FILE, 0o600)
+        return s
+
+
+def tag(kind, value):
+    return f"{kind}#" + hmac.new(salt(), value.encode(), hashlib.sha256).hexdigest()[:6]
+
+
+IPV4 = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
+IPV6 = re.compile(r"(?<![\w:.])[0-9a-fA-F:]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*(?![\w:])")
+EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
+LONGTOK = re.compile(r"\b[A-Za-z0-9+/_=-]{24,}\b")
+DEVID = re.compile(r"(?<![\d.])\d{9,10}(?![\d.])")
+KV = re.compile(r"(?i)\b(password|passwd|pwd|token|secret|key|authorization|cookie|pk|sk|otp)(\"?\s*[:=]\s*\"?)([^\s\",}]+)")
+JWT = re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*")
+SPACED_ID = re.compile(r"(?<![\d.])\d{3} \d{3} \d{3}(?![\d.])")
+
+
+def _v6(m):
+    """Tag real IPv6 addresses only (times like 00:19:56 are not addresses)."""
+    v = m.group(0)
+    try:
+        addr = ipaddress.IPv6Address(v.split("%")[0])
+    except ValueError:
+        return v
+    return v if addr.is_loopback or addr.is_unspecified else tag("ip", v)
+
+
+def sanitize(text):
+    text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s\",}]+", r"\1 <redacted>", text)
+    text = JWT.sub("<redacted>", text)
+    text = KV.sub(lambda m: m.group(0) if m.group(3).lower() in ("bearer", "basic", "<redacted>")
+                  else m.group(1) + m.group(2) + "<redacted>", text)
+    text = EMAIL.sub("<email>", text)
+    text = IPV4.sub(lambda m: m.group(0) if m.group(0).startswith(("127.", "172.31.250.")) else tag("ip", m.group(0)), text)
+    text = IPV6.sub(_v6, text)
+    text = LONGTOK.sub("<redacted>", text)
+    text = DEVID.sub(lambda m: tag("id", m.group(0)), text)
+    text = SPACED_ID.sub(lambda m: tag("id", m.group(0).replace(" ", "")), text)
+    return text
+
+
+def run(argv, check=False, timeout=600, cwd=None, input=None):
+    return subprocess.run(argv, cwd=cwd or SERVER, capture_output=True, text=True, timeout=timeout,
+                          check=check, input=input)
+
+
+def compose(*args, timeout=900):
+    return run(["docker", "compose", *args], timeout=timeout)
+
+
+def since_arg(args, default):
+    v = default
+    if "--since" in args:
+        v = args[args.index("--since") + 1]
+    if not SINCE_RE.match(v):
+        die("--since must look like 30m, 24h or 7d")
+    return v
+
+
+def since_seconds(v):
+    return int(v[:-1]) * {"m": 60, "h": 3600, "d": 86400}[v[-1]]
+
+
+def int_arg(args, flag, default, lo, hi):
+    if flag not in args:
+        return default
+    try:
+        n = int(args[args.index(flag) + 1])
+    except (ValueError, IndexError):
+        die(f"{flag} needs a number")
+    if not lo <= n <= hi:
+        die(f"{flag} must be {lo}..{hi}")
+    return n
+
+
+def die(msg, code=2):
+    print(f"panda-ops: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def record(action, **kw):
+    os.makedirs(os.path.join(SERVER, "data/deploy"), exist_ok=True)
+    rec = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "by": os.environ.get("SUDO_USER", "root"),
+           "action": action, **kw}
+    with open(os.path.join(SERVER, "data/deploy/ops-actions.jsonl"), "a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def out(obj):
+    print(json.dumps(obj, indent=2, default=str))
+
+
+# ------------------------------------------------------------------ read-only commands
+def cmd_version(_):
+    git = run(["git", "-C", os.path.dirname(SERVER), "describe", "--tags", "--always", "--dirty"]).stdout.strip()
+    commit = run(["git", "-C", os.path.dirname(SERVER), "rev-parse", "--short", "HEAD"]).stdout.strip()
+    out({"repo": git, "commit": commit, **{k: env_value(k) for k in
+         ("RUSTDESK_SERVER_VERSION", "RUSTDESK_API_VERSION", "CADDY_VERSION", "PYTHON_IMAGE_VERSION")}})
+
+
+def meminfo():
+    m = {}
+    for line in open("/proc/meminfo"):
+        k, v = line.split(":", 1)
+        m[k] = int(v.split()[0]) * 1024
+    return m
+
+
+def cmd_status(_):
+    rows = []
+    for s in SERVICES:
+        cid = compose("ps", "-q", s).stdout.strip()
+        if not cid:
+            rows.append({"service": s, "state": "missing"})
+            continue
+        i = json.loads(run(["docker", "inspect", cid]).stdout)[0]
+        st = i["State"]
+        rows.append({"service": s, "state": st.get("Status"), "health": (st.get("Health") or {}).get("Status", "-"),
+                     "restarts": i.get("RestartCount", 0), "started": st.get("StartedAt", "")[:19],
+                     "oom_killed": st.get("OOMKilled"), "exit_code": st.get("ExitCode"),
+                     "image": i["Config"].get("Image")})
+    m = meminfo()
+    disks = {}
+    for label, path in (("root", "/"), ("data", os.path.join(SERVER, "data")),
+                        ("backups", env_value("BACKUP_DIR") or "/var/backups/panda-remote")):
+        if os.path.exists(path):
+            u = shutil.disk_usage(path)
+            disks[label] = {"used_pct": round(100 * u.used / u.total, 1), "free_gb": round(u.free / 1e9, 1)}
+    load = open("/proc/loadavg").read().split()[:3]
+    out({"containers": rows,
+         "host": {"uptime_h": round(float(open("/proc/uptime").read().split()[0]) / 3600, 1),
+                  "load": load, "cpus": os.cpu_count(),
+                  "mem_used_pct": round(100 * (1 - m["MemAvailable"] / m["MemTotal"]), 1),
+                  "mem_total_gb": round(m["MemTotal"] / 1e9, 1),
+                  "swap_used_pct": round(100 * (1 - m.get("SwapFree", 0) / m["SwapTotal"]), 1) if m.get("SwapTotal") else 0,
+                  "disks": disks}})
+
+
+ERR = re.compile(r"(?i)\b(error|warn(ing)?|panic|panicked|traceback|exception|fatal|critical|failed|refused|denied)\b"
+                 r"|\b[A-Za-z]+(Error|Exception)\b")
+
+
+def norm(line):
+    line = re.sub(r"^\S+\s+\S+\s+", "", line) if re.match(r"^\d{4}-\d\d-\d\d", line) else line
+    line = re.sub(r"\[\d{4}-\d\d-\d\d[^\]]*\]", "", line)
+    return re.sub(r"\d+", "N", line).strip()[:240]
+
+
+def cmd_errors(args):
+    since = since_arg(args, "24h")
+    groups = {}
+    for s in SERVICES:
+        r = compose("logs", "--no-color", "--no-log-prefix", "--timestamps", "--since", since, s, timeout=120)
+        lines = (r.stdout + r.stderr).splitlines()
+        tb = None
+        for line in lines:
+            ts, _, body = line.partition(" ")
+            if tb is not None and (body.startswith(" ") or body.startswith("Traceback")):
+                tb.append(body)
+                continue
+            if not ERR.search(body):
+                tb = None
+                continue
+            clean = sanitize(body)
+            key = (s, norm(clean))
+            g = groups.setdefault(key, {"service": s, "pattern": key[1], "count": 0, "first": ts[:19],
+                                        "last": ts[:19], "example": clean[:400]})
+            g["count"] += 1
+            g["last"] = ts[:19]
+            tb = [] if "Traceback" in body else None
+    out({"since": since, "groups": sorted(groups.values(), key=lambda g: -g["count"])})
+
+
+def cmd_logs(args):
+    if not args or args[0] not in SERVICES:
+        die(f"logs SERVICE  (one of {', '.join(SERVICES)})")
+    since = since_arg(args, "1h")
+    n = int_arg(args, "--lines", 200, 1, 2000)
+    r = compose("logs", "--no-color", "--no-log-prefix", "--timestamps", "--since", since, "--tail", str(n), args[0], timeout=120)
+    print(sanitize(r.stdout + r.stderr))
+
+
+SEC_ACTIONS = ("login-failed", "login-refused", "lockout", "enroll-denied", "enroll-denied-conflict",
+               "enroll-denied-revoked", "authorize-denied", "intent-denied", "rmm-denied", "login")
+
+
+def audit_events(since_s):
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=since_s)
+    d = os.path.join(SERVER, "data/audit")
+    files = sorted(f for f in os.listdir(d) if f.startswith("events-"))[-2:] if os.path.isdir(d) else []
+    for f in files:
+        with open(os.path.join(SERVER, "data/audit", f), encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    ev = json.loads(line).get("event", {})
+                    at = dt.datetime.fromisoformat(ev.get("received_at", "1970-01-01T00:00:00+00:00"))
+                except (ValueError, TypeError):
+                    continue
+                if at >= cutoff:
+                    yield at, ev
+
+
+def cmd_security(args):
+    since = since_arg(args, "24h")
+    counts, hourly, sources = {}, {}, {}
+    for at, ev in audit_events(since_seconds(since)):
+        a = ev.get("action") or ev.get("type") or ""
+        if a not in SEC_ACTIONS:
+            continue
+        counts[a] = counts.get(a, 0) + 1
+        h = at.strftime("%Y-%m-%dT%H")
+        hourly.setdefault(h, {}).setdefault(a, 0)
+        hourly[h][a] += 1
+        ip = ev.get("ip") or ev.get("device_ip") or (ev.get("data") or {}).get("ip")
+        if a != "login" and ip:
+            t = tag("ip", str(ip))
+            sources[t] = sources.get(t, 0) + 1
+    out({"since": since, "counts": counts, "hourly": hourly,
+         "top_failing_sources": sorted(sources.items(), key=lambda x: -x[1])[:10]})
+
+
+def cmd_sessions(_):
+    db = os.path.join(SERVER, "data/audit/audit.db")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+    cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=12)).isoformat(timespec="seconds")
+    q = "SELECT mode, COUNT(*) FROM sessions WHERE closed_at IS NULL AND authorized_at IS NOT NULL AND opened_at >= ? GROUP BY mode"
+    active = dict(con.execute(q, (cutoff,)).fetchall())
+    stale = con.execute("SELECT COUNT(*) FROM sessions WHERE closed_at IS NULL AND opened_at < ?", (cutoff,)).fetchone()[0]
+    out({"active": sum(active.values()), "by_mode": active, "unclosed_older_than_12h": stale})
+
+
+def cmd_audit_verify(_):
+    r = run(["bash", "scripts/audit-verify.sh"], timeout=600)
+    text = (r.stdout + r.stderr).strip().splitlines()
+    out({"ok": r.returncode == 0, "result": sanitize(text[-1] if text else "")})
+
+
+def cmd_backup_status(_):
+    show = run(["systemctl", "show", "panda-remote-backup.service", "-p", "Result", "-p", "ExecMainStatus",
+                "-p", "ExecMainExitTimestamp", "-p", "ActiveState"]).stdout
+    d = dict(line.split("=", 1) for line in show.splitlines() if "=" in line)
+    bdir = env_value("BACKUP_DIR") or "/var/backups/panda-remote"
+    files = sorted((os.path.join(bdir, f) for f in os.listdir(bdir) if f.endswith(".tar.age")), key=os.path.getmtime) if os.path.isdir(bdir) else []
+    newest = files[-1] if files else None
+    legacy = [f for f in os.listdir(bdir) if f.endswith(".tar.gz")] if os.path.isdir(bdir) else []
+    out({"last_run": d, "encrypted_backups": len(files),
+         "newest": os.path.basename(newest) if newest else None,
+         "newest_age_h": round((time.time() - os.path.getmtime(newest)) / 3600, 1) if newest else None,
+         "newest_size_mb": round(os.path.getsize(newest) / 1e6, 2) if newest else None,
+         "offbox_target_configured": bool(env_value("BACKUP_RSYNC_TARGET")),
+         "identity_file_still_on_server": os.path.exists("/root/panda-remote-backup-key.txt"),
+         "unencrypted_legacy_archives": len(legacy)})
+
+
+def cmd_health(_):
+    r = run(["bash", "./healthcheck.sh"], timeout=180)
+    print(sanitize(re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)))
+    sys.exit(r.returncode)
+
+
+def cmd_smoke(_):
+    r = run(["python3", "ops/smoke_connect.py", "--host", "127.0.0.1", "--key-file", "data/keys/id_ed25519.pub",
+             "--state", "data/deploy/smoke-peer.json"], timeout=120)
+    print(sanitize(r.stdout + r.stderr))
+    sys.exit(r.returncode)
+
+
+def cmd_cert(_):
+    dom = env_value("PANDA_DOMAIN")
+    r = run(["bash", "-c", f"echo | openssl s_client -connect 127.0.0.1:443 -servername {shlex.quote(dom)} 2>/dev/null"
+             " | openssl x509 -noout -enddate -issuer"], timeout=30)
+    m = re.search(r"notAfter=(.*)", r.stdout)
+    days = hours = None
+    if m:
+        end = dt.datetime.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=dt.timezone.utc)
+        left = end - dt.datetime.now(dt.timezone.utc)
+        days, hours = left.days, round(left.total_seconds() / 3600, 1)
+    iss = re.search(r"issuer=(.*)", r.stdout)
+    out({"domain": dom, "days_left": days, "hours_left": hours, "issuer": iss.group(1).strip() if iss else None,
+         "tls_mode": env_value("TLS_MODE") or "acme"})
+
+
+def cmd_pubkey(_):
+    """The server's PUBLIC key (what clients are built with); the private key is never read."""
+    with open(os.path.join(SERVER, "data/keys/id_ed25519.pub")) as f:
+        print(f.read().strip())
+
+
+def cmd_releases(_):
+    r = run(["bash", "scripts/portal-release.sh", "list"], timeout=60)
+    print(r.stdout + r.stderr)
+
+
+def cmd_deploy_log(args):
+    n = int(args[0]) if args and args[0].isdigit() else 20
+    p = os.path.join(SERVER, "data/deploy/deploy-log.jsonl")
+    lines = open(p).read().splitlines()[-min(n, 200):] if os.path.exists(p) else []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        for k in ("from", "to"):  # commit hashes are not secret; keep them short and readable
+            if re.fullmatch(r"[0-9a-f]{40}", rec.get(k, "")):
+                rec[k] = rec[k][:12]
+        for k in ("snapshot", "backup"):
+            if rec.get(k):
+                rec[k] = os.path.basename(rec[k])
+        print(json.dumps({k: (sanitize(v) if isinstance(v, str) and k not in ("from", "to", "snapshot", "backup", "at")
+                              else v) for k, v in rec.items()}))
+
+
+def cmd_journal(args):
+    if not args or not UNIT_RE.match(args[0]):
+        die("journal UNIT  (panda-remote-*.service|timer or docker.service)")
+    n = int_arg(args, "--lines", 100, 1, 1000)
+    r = run(["journalctl", "-u", args[0], "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=60)
+    print(sanitize(r.stdout + r.stderr))
+
+
+def cmd_unit_status(args):
+    if not args or not UNIT_RE.match(args[0]):
+        die("unit-status UNIT  (panda-remote-*.service|timer or docker.service)")
+    r = run(["systemctl", "status", "--no-pager", "-n", "0", args[0]], timeout=30)
+    print(sanitize(r.stdout + r.stderr))
+
+
+def cmd_firewall(_):
+    r = run(["ufw", "status", "verbose"], timeout=30)
+    print(sanitize(r.stdout + r.stderr))
+
+
+# ------------------------------------------------------------------ changing commands
+def cmd_restart(args):
+    if not args or args[0] not in SERVICES:
+        die(f"restart SERVICE  (one of {', '.join(SERVICES)})")
+    r = compose("restart", args[0])
+    record("restart", service=args[0], rc=r.returncode)
+    print(sanitize(r.stdout + r.stderr) or f"restarted {args[0]}")
+    sys.exit(r.returncode)
+
+
+def cmd_pull(_):
+    r = compose("pull", "-q")
+    record("pull", rc=r.returncode)
+    print(sanitize(r.stdout + r.stderr) or "pulled")
+    sys.exit(r.returncode)
+
+
+def cmd_up(_):
+    r = compose("up", "-d")
+    record("up", rc=r.returncode)
+    print(sanitize(r.stdout + r.stderr))
+    sys.exit(r.returncode)
+
+
+def text_arg(args, flag):
+    if flag not in args:
+        return ""
+    v = args[args.index(flag) + 1]
+    if len(v) > 300 or any(c in v for c in "\n\r\0"):
+        die(f"{flag} too long or multi-line")
+    return v
+
+
+def cmd_deploy(args):
+    if not args or not REF_RE.match(args[0]) or ".." in args[0]:
+        die("deploy REF [--bundle] [--security] [--reason TEXT] [--wait MIN]   (--bundle: git bundle on stdin)")
+    ref = args[0]
+    repo = os.path.dirname(SERVER)
+    if "--bundle" in args:  # only then is stdin read (a git bundle made with `git bundle create -`)
+        data = sys.stdin.buffer.read()
+        if data:
+            with tempfile.NamedTemporaryFile(suffix=".bundle", delete=False) as f:
+                f.write(data)
+                bundle = f.name
+            try:
+                v = run(["git", "-C", repo, "bundle", "verify", bundle], timeout=120)
+                if v.returncode != 0:
+                    die("git bundle does not verify against this repository:\n" + v.stderr[-800:])
+                fe = run(["git", "-C", repo, "fetch", "--quiet", bundle, "+refs/heads/*:refs/remotes/ops/*",
+                          "+refs/tags/*:refs/tags/*"], timeout=300)
+                if fe.returncode != 0:
+                    die("fetch from bundle failed:\n" + fe.stderr[-800:])
+            finally:
+                os.unlink(bundle)
+    argv = ["bash", "scripts/deploy.sh", ref, "--by", "pandaops"]
+    if "--security" in args:
+        argv.append("--security")
+    reason = text_arg(args, "--reason")
+    if reason:
+        argv += ["--reason", reason]
+    argv += ["--wait", str(int_arg(args, "--wait", 0, 0, 240))]
+    record("deploy-requested", ref=ref, security="--security" in args, reason=reason)
+    p = subprocess.run(argv, cwd=SERVER, stdin=subprocess.DEVNULL)
+    sys.exit(p.returncode)
+
+
+def cmd_rollback(args):
+    argv = ["bash", "scripts/rollback.sh", "stack", "--by", "pandaops"]
+    if "--to" in args:
+        argv += ["--to", str(int_arg(args, "--to", 1, 1, 3))]
+    reason = text_arg(args, "--reason")
+    if reason:
+        argv += ["--reason", reason]
+    record("rollback-requested", reason=reason)
+    p = subprocess.run(argv, cwd=SERVER, stdin=subprocess.DEVNULL)
+    sys.exit(p.returncode)
+
+
+COMMANDS = {
+    "version": cmd_version, "status": cmd_status, "errors": cmd_errors, "logs": cmd_logs, "security": cmd_security,
+    "sessions": cmd_sessions, "audit-verify": cmd_audit_verify, "backup-status": cmd_backup_status, "health": cmd_health,
+    "smoke": cmd_smoke, "cert": cmd_cert, "pubkey": cmd_pubkey, "releases": cmd_releases, "deploy-log": cmd_deploy_log, "journal": cmd_journal,
+    "unit-status": cmd_unit_status, "firewall": cmd_firewall, "restart": cmd_restart, "pull": cmd_pull, "up": cmd_up,
+    "deploy": cmd_deploy, "rollback": cmd_rollback,
+}
+
+
+def main():
+    global C, SERVER
+    if os.geteuid() != 0:
+        hop_to_root()
+    C = conf()
+    SERVER = os.environ.get("PANDA_OPS_SERVER_DIR_TEST") if os.environ.get("PANDA_OPS_TEST") == "1" else C["SERVER_DIR"]
+    os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    args = sys.argv[1:]
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(__doc__)
+        return
+    fn = COMMANDS.get(args[0])
+    if not fn:
+        die(f"unknown command '{args[0]}' (try: help)")
+    try:
+        fn(args[1:])
+    except IndexError:
+        die("missing value for an option")
+
+
+if __name__ == "__main__":
+    main()

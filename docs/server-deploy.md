@@ -35,17 +35,63 @@ sudo PANDA_DOMAIN=remote.pandatechs.com \
      server/install.sh
 ```
 
-`install.sh` is idempotent: re-run it after `git pull` or after editing `server/.env`. It:
+Run it without the variables and it asks for them. **Log in as your own sudo user with an SSH key**
+(not root), so the SSH hardening can be applied safely. `install.sh --help` lists every option.
 
-1. Installs Docker (Ubuntu packages), ufw, sqlite3, rsync and jq.
-2. Creates `server/.env` from `.env.example`.
-3. Opens ufw for the ports above. SSH is rate-limited.
-4. Starts `hbbs` + `hbbr` (both with `-k _`), `rustdesk-api`, `panda-audit` and Caddy. Caddy gets a Let's Encrypt certificate on first request.
-5. Prints the **server public key**.
-6. Sets a random rustdesk-api admin password in `/root/panda-remote-admin.txt`, and creates the
-   `panda-svc` service account used for unattended enrollment.
-7. Creates the restricted `pandadeploy` user that CI uses to upload binaries.
-8. Enables systemd timers: healthcheck every 5 min, audit prune at 03:30, backup at 02:45.
+What it does:
+
+1. **Preflight**: root, Ubuntu 24.04, RAM (minimum 1.5 GB), free disk (minimum 10 GB), ports 80/443/21115–21119
+   free, and **the DNS A record resolves to this VM's public IP** before Let's Encrypt is asked.
+   Nothing is installed if a check fails.
+   - `--preflight` runs only these checks.
+   - Overrides: `SKIP_DNS_CHECK=1` and `FORCE=1`.
+2. **Packages**: Docker + Compose, ufw, fail2ban, unattended-upgrades (security updates only, no automatic
+   reboot), chrony, age, sqlite3, rsync, git and python3.
+3. **Host**:
+   - ufw allows only 22 (rate-limited), 80, 443, 443/udp, 21115–21119/tcp and 21116/udp. Extra rules someone added
+     are reported, not deleted.
+   - fail2ban jail for sshd (office networks never banned).
+   - Time sync and UDP buffer sysctls.
+4. **SSH hardening, without lockouts**: key-only, no root login, no passwords (`/etc/ssh/sshd_config.d/01-panda-remote.conf`).
+   - It is applied only if the sudo user running the installer has a key in `authorized_keys` and has logged in
+     with it.
+   - It is applied with a **10-minute automatic revert**. Cancel the revert by running
+     `install.sh --confirm-ssh` from a **new** SSH session; that proves the key works.
+   - `HARDEN_SSH=no` skips this step.
+5. **Configuration**:
+   - `server/.env`; `ADMIN_ALLOW_CIDRS` is required and fail-closed (`none` = SSH tunnel only).
+   - Random secrets: the admin password, the panda-svc service account and the backup key pair. They are
+     generated once and written to **`/root/panda-remote-secrets.txt`** (root-only, 600). The credentials are
+     printed **once**, on the run that created them.
+   - rustdesk-api and panda-audit use SQLite files under `server/data/`, so there are no database passwords.
+6. **Stack**: `hbbs` + `hbbr` (both `-k _`), `rustdesk-api`, `panda-audit` and Caddy (Let's Encrypt on first request).
+7. **Users**:
+   - `pandadeploy`: CI uploads, write-only rsync to `portal/downloads/`.
+   - `pandaops`: the ops watcher; it can run `/usr/local/sbin/panda-ops` and nothing else. See
+     [ops-watcher.md](ops-watcher.md).
+8. **Timers**: healthcheck every 5 min, backup at 02:45, audit prune at 03:30, release prune.
+9. **Verify**: the healthcheck plus a real rendezvous/relay connection test. Then a **PASS/FAIL summary** with next steps.
+
+**Re-running is always safe** (repair/upgrade). Keys (`server/data/keys`) are never created over or
+touched, and existing secrets are kept.
+
+| Option | What it does |
+|---|---|
+| `--preflight` | Checks only |
+| `--confirm-ssh` | Keep the SSH hardening (run from a second session) |
+| `--converge` | Host files only. `deploy.sh` uses it; no packages, prompts or stack start |
+| `--uninstall` | You type `UNINSTALL <domain>`. It takes an encrypted backup, then removes the stack, timers, `pandaops`/`pandadeploy`, panda-ops and the Panda ufw rules. **Keeps** `data/` (keys), `.env`, the secrets file and backups. SSH hardening and fail2ban stay |
+| `--reset` | Like `--uninstall`, then **moves** `data/` and `.env` to `*.reset-<time>` (nothing is deleted). The next install creates a NEW server key, so every client must be rebuilt and every unattended PC reinstalled |
+
+Tested on a throwaway Ubuntu 24.04 "VM" (systemd + sshd + Docker in a privileged container) by
+`server/tests/vm-install-test.sh`, which CI also runs.
+
+**Not covered by that test:**
+- the real Let's Encrypt issuance and the DNS-match PASS (the lab has no public DNS);
+- ufw on a real public NIC and cloud firewalls;
+- persistence across a reboot.
+
+Check those on the real VM: the summary must say PASS, then reboot it once and run `sudo server/healthcheck.sh`.
 
 > **Docker and ufw:** ports published by Docker bypass ufw's INPUT rules. The stack publishes only
 > the ports listed above, so this is the intended exposure. Keep any provider firewall consistent with it.
@@ -54,7 +100,7 @@ sudo PANDA_DOMAIN=remote.pandatechs.com \
 
 ```bash
 cat /opt/panda-remote/server/data/keys/id_ed25519.pub   # -> GitHub secret PANDA_RS_PUB_KEY
-sudo cat /root/panda-remote-admin.txt                    # admin UI login
+sudo cat /root/panda-remote-secrets.txt                  # admin UI login, keys overview (root only)
 sudo /opt/panda-remote/server/healthcheck.sh             # all green?
 ```
 
@@ -124,7 +170,10 @@ Apply changes with `cd /opt/panda-remote/server && sudo docker compose up -d`, o
 | Change who reaches the admin UI | edit `ADMIN_ALLOW_CIDRS` in `.env`, then `sudo ./scripts/admin-allow.sh` |
 | Backup now | `sudo ./scripts/backup.sh` (encrypted, `/var/backups/panda-remote/`) |
 | Update the server | `sudo ./scripts/update.sh` (newest tag) or `sudo ./scripts/update.sh v1.0.1` |
-| Roll the server back | `sudo ./scripts/rollback.sh stack` |
+| Deploy a local tag/commit | `sudo ./scripts/deploy.sh <ref>` (`--wait 30`, `--security`) |
+| Roll the server back | `sudo ./scripts/rollback.sh stack` (`list`, `--to N`) |
+| Repair the install | `sudo ./install.sh` (idempotent) |
+| Ops watcher key | `sudo ./scripts/add-ops-key.sh "<pubkey>" --from <office IP>` · `--list` · `--remove` |
 | Roll the download portal back | `sudo ./scripts/rollback.sh portal` (see [build-and-release.md](build-and-release.md)) |
 
 ### Admin UI access
@@ -187,14 +236,34 @@ sudo ./scripts/restore.sh BACKUP.tar.age IDENTITY_FILE --with-env
 ### Updating and rolling back the server
 
 ```bash
-sudo ./scripts/update.sh v1.0.1      # backup -> record -> checkout -> install.sh -> healthcheck
-sudo ./scripts/rollback.sh stack     # back to the commit + .env that ran before the last update
-sudo ./scripts/rollback.sh stack --with-data ~/panda-remote-backup-key.txt   # also restore the pre-update backup
+sudo ./scripts/update.sh v1.0.1        # fetch from GitHub, then deploy.sh
+sudo ./scripts/deploy.sh <tag|commit>  # deploy something already in the local repo (or shipped by the watcher)
+sudo ./scripts/rollback.sh list        # the last 3 deploy snapshots
+sudo ./scripts/rollback.sh stack       # back to the state before the last deploy (--to 2|3 for older)
+sudo ./scripts/rollback.sh stack --with-data ~/panda-remote-backup-key.txt   # also restore that deploy's backup
 ```
 
-- update.sh refuses to run if tracked files were edited on the VM.
-- It takes an encrypted `pre-update` backup (kept 90 days) and logs every step to `data/deploy/history`.
-- Use `--with-data` only if the newer version changed a database format the older one can't read. It needs the backup identity file.
+`deploy.sh` (used by `update.sh` and the ops watcher):
+1. Refuses if tracked files were edited on the VM, if the target is older than what runs (use `rollback.sh` for
+   that), or, for the watcher, if the change touches the installer, ops or deploy scripts or systemd units.
+2. Validates the new tree in a scratch worktree: compose config, Caddyfile, Python and shell syntax.
+3. **Active technician sessions**: it defers (exit 75) unless `--wait MIN` sees them end, or `--security` is given.
+4. Takes an encrypted `pre-deploy` backup (kept 90 days) and a snapshot of the commit, `.env` and exact image IDs
+   in `data/deploy/releases/` (the last 3 are kept).
+5. Checks out the target, runs `install.sh --converge`, pulls images, and restarts in stages: audit, api, caddy,
+   hbbr, hbbs. Each one must come up.
+6. Runs the healthcheck and a **real connection smoke test** (`ops/smoke_connect.py`: register, key check,
+   punch-hole forwarding, relay pairing).
+7. If step 5 or 6 fails, it **rolls back automatically** to the snapshot (code, `.env`, the same image IDs) and
+   verifies it the same way.
+
+Every outcome goes to `data/deploy/deploy-log.jsonl`:
+- `deployed`, `noop`, `refused` and `deferred`;
+- `rolled-back`;
+- `rollback-failed` (exit 3: restore by hand with `rollback.sh stack`, or `restore.sh` and the backup).
+
+Use `--with-data` only if the newer version changed a database format the older one can't read. It needs the
+backup identity file.
 
 ## 6. Healthcheck
 

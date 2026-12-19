@@ -16,21 +16,38 @@ Everything else is built. These steps need your accounts, money, DNS or decision
       the admin allowlist and lockouts would see every IPv6 visitor as the same address.
 - [ ] **3. Ports**: in the provider firewall (if any), allow inbound TCP 22 (ideally only from your office), 80, 443,
       21115–21119 and UDP 443 and 21116. `install.sh` configures ufw on the VM itself.
-- [ ] **4. Install the server** (on the VM):
+- [ ] **4. Install the server** (on the VM, one command). First:
+      - Log in to the VM **as your own sudo user with an SSH key**, not as root and not with a password. The installer
+        switches SSH to key-only, and it only does that once it has seen your key work.
+      - Optionally dry-check the VM: `sudo PANDA_DOMAIN=remote.pandatechs.com /opt/panda-remote/server/install.sh --preflight`.
+        This checks the OS, RAM, disk, ports, and that DNS points at this VM. It changes nothing.
+
+      Then install:
       ```bash
       sudo apt-get install -y git
       sudo git clone https://github.com/<org>/panda-remote.git /opt/panda-remote
       sudo PANDA_DOMAIN=remote.pandatechs.com ACME_EMAIL=<your email> \
            ADMIN_ALLOW_CIDRS="<office public IP>/32" /opt/panda-remote/server/install.sh
       ```
-      - `ADMIN_ALLOW_CIDRS` is **fail-closed**. Empty or mistyped means the admin UI answers 403 to everyone.
-        - Without a static office IP, leave it empty and use the SSH tunnel:
+      (Run it without the variables and it asks for them.) It installs:
+      - Docker, ufw (only 22, 80, 443, 443/udp, 21115–21119, 21116/udp), fail2ban, automatic security updates and chrony;
+      - the stack, the backup timer, and the `pandaops` user for the watcher;
+
+      It ends with a **PASS/FAIL summary**. Re-running it is always safe: it repairs and upgrades, and never touches
+      keys or data.
+      - `ADMIN_ALLOW_CIDRS` is **required and fail-closed**: empty or invalid stops the install.
+        - Without a static office IP, use `ADMIN_ALLOW_CIDRS=none` and the SSH tunnel:
           `ssh -L 8081:127.0.0.1:8081 you@remote.pandatechs.com`, then open `http://localhost:8081/_admin/`.
         - To change it later: edit `server/.env`, then run `sudo server/scripts/admin-allow.sh`.
+      - [ ] **Prove SSH still works**: when the installer says so, open a **second** terminal and run
+            `ssh -t you@remote.pandatechs.com sudo /opt/panda-remote/server/install.sh --confirm-ssh`.
+            If you don't, the SSH change undoes itself after 10 minutes, so you can't be locked out.
 
       Then:
-      - [ ] Copy the printed **public key**.
-      - [ ] `sudo cat /root/panda-remote-admin.txt` and log in at `https://remote.pandatechs.com/_admin/`. Change the password.
+      - [ ] Copy the **public key** and the **admin password** it prints. They are printed once, and also kept in
+            `/root/panda-remote-secrets.txt` (root-only). Put them in your password manager.
+      - [ ] Log in at `https://remote.pandatechs.com/_admin/` and change the password. Then update `ADMIN_PASSWORD` in
+            `/root/panda-remote-secrets.txt`, so re-runs can still check the service account.
       - [ ] Create a group `technicians` and users `seth` and `zubair` in it.
 - [ ] **5. Backup key: take it OFF the server** (the install output shows these commands):
       ```bash
@@ -104,6 +121,20 @@ Everything else is built. These steps need your accounts, money, DNS or decision
       - [ ] Uninstall from *Apps & features*: the device disappears from the address book, and nothing named PandaRemote
             is left in `C:\Program Files`, `C:\ProgramData` or `services.msc`.
 - [ ] **14. AV**: submit the release to Microsoft and the vendors in [av-false-positives.md](av-false-positives.md).
+- [ ] **15. Ops watcher** (Claude Code monitors the server, fixes server bugs and deploys them; full guide:
+      [ops-watcher.md](ops-watcher.md)):
+      - [ ] On your PC: `ssh-keygen -t ed25519 -f ~/.ssh/panda-ops -C panda-ops`. The private key stays on your PC,
+            never in the repo.
+      - [ ] On the VM: `sudo /opt/panda-remote/server/scripts/add-ops-key.sh "<contents of panda-ops.pub>" --from "<office IP>/32"`.
+      - [ ] On your PC:
+            - `ssh-keyscan remote.pandatechs.com >> ~/.ssh/known_hosts`
+            - `ssh -i ~/.ssh/panda-ops pandaops@remote.pandatechs.com status` should print container JSON.
+      - [ ] First check by hand: `python3 ops/watch.py`, then read `docs/ops-reports/<newest>.md`.
+      - [ ] Then in Claude Code, in the repo: "run the ops watcher per ops/WATCHER-PROMPT.md". To repeat it, use
+            `/loop 4h …` or the cron lines in [ops-watcher.md](ops-watcher.md#5-schedule-it).
+      - The key can only run `panda-ops`. It cannot read keys, passwords, databases or customer data, change the
+        firewall or SSH, or deploy changes to the installer or ops scripts (you deploy those:
+        `sudo server/scripts/deploy.sh <tag>`). Revoke it with `add-ops-key.sh --remove panda-ops`.
 
 ## Unattended clients (Phase 7), per managed client
 
@@ -120,10 +151,14 @@ Everything else is built. These steps need your accounts, money, DNS or decision
 
 | When | What |
 |---|---|
-| Server update | `sudo server/scripts/update.sh vX.Y.Z` (takes an encrypted pre-update backup). Undo: `sudo server/scripts/rollback.sh stack` |
+| Server update | `sudo server/scripts/update.sh vX.Y.Z`. It fetches, then `deploy.sh` checks, takes a backup and snapshot, restarts in stages, health + connection test, and rolls back by itself on failure. Undo a good update: `sudo server/scripts/rollback.sh stack` (`list` shows the last 3) |
+| Watcher says ESCALATE | Read the top of `docs/ops-reports/<newest>.md`; it says what and why |
+| Pending client release | `docs/PENDING-CLIENT-RELEASE.md` lists client fixes the watcher merged but may not release. To approve: CI dry run, spare-PC test, `git tag -a vX.Y.Z && git push origin main vX.Y.Z`, mark the entry `[released vX.Y.Z]`. To reject: revert and mark `[rejected]` |
+| Watcher deploy refused (protected files) | It changed the installer/ops/deploy scripts: review the commit, then `sudo server/scripts/deploy.sh <tag>` yourself |
+| Repair the server | `sudo server/install.sh` again (idempotent). Remove: `--uninstall` (keeps data + keys); start over: `--reset` (moves data aside, NEW key) |
 | Bad client release | `sudo server/scripts/rollback.sh portal` (the last 3 releases are kept on the server) |
 | Technician locked out | `sudo server/scripts/panda-admin.sh lock list` / `lock clear --user NAME` |
-| Monthly | `restore.sh --verify` the newest backup with the offline key; skim `audit-report.sh --days 30` |
+| Monthly | `restore.sh --verify` the newest backup with the offline key; skim `audit-report.sh --days 30`; delete old `docs/ops-reports/` you don't need |
 | Someone leaves | `panda-admin.sh tech revoke NAME` (takes effect on their next connection attempt) |
 
 ## Recommended soon after
