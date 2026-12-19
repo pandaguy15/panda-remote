@@ -554,10 +554,14 @@ def t_branding():
     r = req_raw(200, "GET", "/_admin/brand/")
     check("admin page shows sign-in on the allowed address", r["status"] == 200 and 'name="password"' in r["body"])
     check("API refuses without a session", upload(200, "panda_brand=nope", "x", "logo", mkpng(64, 64, (0, 0, 0, 255)))["status"] == 403)
-    cookie, _, r = brand_login(200, "admin", "wrong-password-123")
+    # (not "admin": t_login_guard leaves admin failures in the guard's window; a 4th would lock it)
+    cookie, _, r = brand_login(200, "brand-nobody", "wrong-password-123")
     check("wrong password refused", cookie is None and "Wrong username or password" in r["body"], r["body"][-300:])
     cookie, csrf, page = brand_login(200, "admin", ADMIN_PW)
-    check("admin signs in (HttpOnly, Secure, SameSite=Strict cookie)", bool(cookie and csrf), page.get("body", "")[:200])
+    import re as _re
+    err = _re.search(r'class="err">([^<]*)', page.get("body", ""))
+    check("admin signs in (HttpOnly, Secure, SameSite=Strict cookie)", bool(cookie and csrf),
+          err.group(1) if err else page.get("body", "")[:200])
     r = upload(200, cookie, None, "logo", mkpng(200, 80, (0, 0, 0, 255)))
     check("upload without CSRF token refused", r["status"] == 403, r["status"])
     r = upload(200, cookie, csrf, "logo", mkpng(200, 80, (0, 0, 0, 255)), origin="https://evil.example")
