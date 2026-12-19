@@ -197,10 +197,12 @@ Unattended-Upgrade::Automatic-Reboot "false";
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
 EOF
   local ignore="127.0.0.1/8 ::1" c
-  for c in $(env_get ADMIN_ALLOW_CIDRS | tr ',' ' '); do [[ "$c" == none ]] || ignore+=" $c"; done
+  for c in $(env_get ADMIN_ALLOW_CIDRS | tr ',' ' ') $(env_get OPS_ALLOW_CIDRS | tr ',' ' '); do
+    [[ "$c" == none || "$c" == any ]] || ignore+=" $c"
+  done
   install -d /etc/fail2ban/jail.d
   cat >/etc/fail2ban/jail.d/panda-remote.local <<EOF
-# Panda Remote (install.sh). Office/admin networks are never banned.
+# Panda Remote (install.sh). Office/admin and ops-watcher networks are never banned.
 [DEFAULT]
 ignoreip = $ignore
 [sshd]

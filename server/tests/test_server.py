@@ -412,8 +412,21 @@ bash $P prune --keep 1 >/dev/null 2>&1 || echo KEEP_MIN
     check("prune refuses to keep fewer than 2", "KEEP_MIN" in o, o[-500:])
 
 
+def t_smoke_connect():
+    section("connection smoke test (ops/smoke_connect.py, used by deploy.sh and the watcher)")
+    base = ["docker", "run", "--rm", "--network", os.environ.get("NET", f"{P}_panda"),
+            "-v", f"{REPO}/server/ops:/o:ro", "-v", f"{SERVER}/data/keys/id_ed25519.pub:/k.pub:ro", "python:3.12-alpine",
+            "python3", "/o/smoke_connect.py", "--host", "hbbs", "--relay-host", "hbbr", "--state", "/tmp/s.json"]
+    r = sh(base + ["--key-file", "/k.pub"], check=False)
+    check("smoke_connect passes against the stack", r.returncode == 0 and "7/7 passed" in r.stdout, r.stdout[-600:] + r.stderr[-300:])
+    wrong = base[:base.index("python3")] + ["sh", "-c", "echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= > /tmp/w.pub && python3 /o/smoke_connect.py "
+                                            "--host hbbs --relay-host hbbr --state /tmp/s.json --key-file /tmp/w.pub"]
+    r = sh(wrong, check=False)
+    check("smoke_connect fails with the wrong server key", r.returncode != 0, r.stdout[-300:])
+
+
 def main():
-    tests = [t_portal, t_admin_allowlist, t_breakglass, t_validator, t_login_guard, t_enrollment,
+    tests = [t_smoke_connect, t_portal, t_admin_allowlist, t_breakglass, t_validator, t_login_guard, t_enrollment,
              t_revocation, t_audit_chain, t_backup_restore, t_portal_release]
     only = os.environ.get("ONLY")
     for t in tests:

@@ -58,3 +58,19 @@ Start with `sudo /opt/panda-remote/server/healthcheck.sh`. It checks most server
 | `windows-smoke` fails | Download the `msi-smoke-logs` artifact. `1-install.log` / `2-upgrade.log` / `3-uninstall.log` are msiexec verbose logs (search for `Return value 3`); `calls.jsonl` shows what the service sent to the stand-in API; the snapshot folders hold the (redacted) service config after each step |
 | `portal-bundle` fails | `check-release.py` names the missing or mismatching file: usually an artifact name changed in a build job |
 | macOS job fails in a dry run | Expected while macOS is experimental; it doesn't block anything |
+
+## Install, deploy and the ops watcher
+
+| Symptom | Cause / fix |
+|---|---|
+| `install.sh` stops at preflight "DNS: … but this VM's public IP is …" | The A record points elsewhere (or still propagating). Fix DNS, wait for the TTL, re-run. Lab: `TLS_MODE="tls internal"` |
+| "ADMIN_ALLOW_CIDRS is empty" | Required. Your office IP (`curl -4 ifconfig.me` from the office), or `none` for SSH-tunnel only |
+| "SSH hardening skipped" | Run the installer as your own sudo user who logged in with an SSH key (not root, not a password). Add a key, log in with it, re-run |
+| Locked out of SSH after install | Wait 10 minutes: an unconfirmed SSH change reverts itself. Then fix your key and re-run. Console access (provider web console) always works |
+| `--confirm-ssh` says "same session" | Open a NEW ssh connection for it; that is the proof the key works |
+| Watcher: `Cannot run panda-ops over SSH` | Key not authorized (`add-ops-key.sh --list`), `from=` doesn't match your current IP, or host key not in `known_hosts` |
+| Deploy exit 75 "DEFERRED" | A technician session is active. Retry later, `--wait 30`, or `--security` for a security fix |
+| Deploy exit 2 "protected files" | The change touches the installer/ops/deploy scripts: a person must deploy it (`sudo server/scripts/deploy.sh <tag>`) |
+| Deploy exit 2 "not a descendant" | The server runs something newer. Use `rollback.sh stack` to go back instead |
+| Deploy exit 1 "rolled back" | The new version failed health/connection checks and the old one is running again. `panda-ops deploy-log 3` shows why |
+| Deploy exit 3 "ROLLBACK FAILED" | `sudo server/scripts/rollback.sh list` then `rollback.sh stack`; if that fails too, `restore.sh` the pre-deploy backup named in the log |

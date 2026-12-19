@@ -10,7 +10,7 @@ the forced command of pandaops' SSH key, so that key has no shell at all:
     git bundle create - v0.7.0..v0.7.1 v0.7.1 | ssh pandaops@remote.pandatechs.com deploy v0.7.1 --bundle --reason "fix X"
 
 Read-only (sanitized output, never secrets or customer data):
-  help | version | status | health | smoke | cert | sessions | audit-verify | backup-status
+  help | version | status | health | smoke | cert | pubkey | sessions | audit-verify | backup-status
   errors [--since 24h] | logs SERVICE [--since 1h] [--lines 200] | security [--since 24h]
   journal UNIT [--lines 100] | unit-status UNIT | releases | deploy-log [N] | firewall
 Changes (each one is recorded in data/deploy/ops-actions.jsonl):
@@ -79,9 +79,10 @@ def env_value(key):
                "CADDY_VERSION", "PYTHON_IMAGE_VERSION", "BACKUP_RSYNC_TARGET", "RELEASES_KEEP", "TZ"}
     assert key in allowed
     try:
-        for line in open(os.path.join(SERVER, ".env")):
-            if line.startswith(key + "="):
-                return line.split("=", 1)[1].strip().strip('"')
+        with open(os.path.join(SERVER, ".env")) as f:
+            for line in f:
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip().strip('"')
     except OSError:
         pass
     return ""
@@ -378,6 +379,12 @@ def cmd_cert(_):
          "tls_mode": env_value("TLS_MODE") or "acme"})
 
 
+def cmd_pubkey(_):
+    """The server's PUBLIC key (what clients are built with); the private key is never read."""
+    with open(os.path.join(SERVER, "data/keys/id_ed25519.pub")) as f:
+        print(f.read().strip())
+
+
 def cmd_releases(_):
     r = run(["bash", "scripts/portal-release.sh", "list"], timeout=60)
     print(r.stdout + r.stderr)
@@ -503,7 +510,7 @@ def cmd_rollback(args):
 COMMANDS = {
     "version": cmd_version, "status": cmd_status, "errors": cmd_errors, "logs": cmd_logs, "security": cmd_security,
     "sessions": cmd_sessions, "audit-verify": cmd_audit_verify, "backup-status": cmd_backup_status, "health": cmd_health,
-    "smoke": cmd_smoke, "cert": cmd_cert, "releases": cmd_releases, "deploy-log": cmd_deploy_log, "journal": cmd_journal,
+    "smoke": cmd_smoke, "cert": cmd_cert, "pubkey": cmd_pubkey, "releases": cmd_releases, "deploy-log": cmd_deploy_log, "journal": cmd_journal,
     "unit-status": cmd_unit_status, "firewall": cmd_firewall, "restart": cmd_restart, "pull": cmd_pull, "up": cmd_up,
     "deploy": cmd_deploy, "rollback": cmd_rollback,
 }

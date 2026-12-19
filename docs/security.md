@@ -83,7 +83,8 @@
 | Server key pair | `server/data/keys/` (+ encrypted backups) | Only with a full client rebuild and redistribution |
 | Backup identity (age private key) | **offline only** (password manager + USB); `/root/panda-remote-backup-key.txt` until you move it | New key pair: put the new public key in `BACKUP_AGE_RECIPIENTS`; keep the old private key for old backups |
 | `PANDA_RS_PUB_KEY` | GitHub secret | Matches the server key |
-| Admin password | `/root/panda-remote-admin.txt`, rustdesk-api | Change in the admin UI after install |
+| Admin password | `/root/panda-remote-secrets.txt` (root-only), rustdesk-api | Change in the admin UI after install, then update the file |
+| Ops watcher key | Seth's PC (`~/.ssh/panda-ops`), never the repo | Forced command `panda-ops` only, `from=` office IP; revoke with `add-ops-key.sh --remove` |
 | `PANDA_SVC_ADMIN_PASSWORD` | `server/.env` (600) | Delete the line, re-run install.sh |
 | Deploy SSH key | GitHub secret / `pandadeploy` authorized_keys | Replace both |
 | Code-signing cert | GitHub secrets / HSM | Per CA |
@@ -106,3 +107,27 @@ Nothing sensitive was found.
 - `secret-scan.yml` re-runs gitleaks over the full history on every push.
 - Only the server's **public** key is ever used at build time, through the `PANDA_RS_PUB_KEY` secret.
   `check-build-env.sh` rejects anything that isn't a 44-character public key.
+
+## Ops watcher access (pandaops)
+
+The watcher uses a separate SSH user, `pandaops`. Its key is installed with
+`restrict,from="<office>",command="/usr/local/sbin/panda-ops"`:
+
+- No shell, forwarding or terminal.
+- Sudo is allowed for that one root-owned program only.
+
+`panda-ops` offers fixed subcommands with validated arguments. All output is sanitized:
+- IP addresses and device IDs are replaced by keyed HMAC tags.
+- E-mail addresses, tokens and passwords are removed.
+- Audit data is returned only as counts.
+
+It never reads `data/keys` (only the public key), `.env` secrets, databases or backups.
+
+**Deploys:**
+- They are recorded, with their commit, on the server.
+- A watcher deploy may not change the files that define the watcher's own privileges or the host's
+  SSH and firewall; a person deploys those.
+- Docker is root-equivalent, so a deploy can still change what the containers run. Treat the key
+  like an admin credential: `from=` restriction, revoke with `add-ops-key.sh --remove`.
+
+Details: [ops-watcher.md](ops-watcher.md).

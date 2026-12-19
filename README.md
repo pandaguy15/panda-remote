@@ -35,6 +35,11 @@ privilege and a tamper-evident session log are defaults, not options.
  └──────────────────────────┘               │  rustdesk-api: technician logins, groups, per-    │
                                             │   client address books (device passwords)         │
    GitHub Actions ─ build/sign ─ rsync ────▶│  /downloads (restricted 'pandadeploy' SSH key)    │
+                                            │                                                   │
+   Ops watcher (Claude Code on Seth's PC)   │  'pandaops' SSH key: forced command panda-ops     │
+    ops/watch.py ─ checks ─ ssh ───────────▶│   (sanitized status/logs/security counts,         │
+    fix loop ─ tests ─ git bundle ─ deploy ▶│    deploy.sh: backup, snapshot, staged restart,   │
+    reports: docs/ops-reports/              │    health + connection test, auto-rollback)       │
                                             └──────────────────────────────────────────────────┘
 ```
 
@@ -60,8 +65,11 @@ privilege and a tamper-evident session log are defaults, not options.
 server/            Docker Compose stack, Caddyfile, install.sh, healthcheck, panda-audit service
                    (+ sign-in/enrollment lockout), panda-admin CLI, systemd timers
   scripts/           admin-allow (fail-closed admin allowlist), backup/restore (age-encrypted),
-                     update/rollback, portal-release (keep + roll back client releases), audit tools
-  tests/             integration.sh: real stack + attack probes (runs in server-ci)
+                     deploy (snapshot, staged restart, auto-rollback), update/rollback,
+                     portal-release (keep + roll back client releases), add-ops-key, audit tools
+  ops/               panda-ops (the pandaops user's only command), smoke_connect.py (real connection test)
+  tests/             run-all.sh (the full suite), integration.sh (real stack + attack probes),
+                     vm-install-test.sh (install.sh + ops on a throwaway Ubuntu 24.04 VM), unit tests
 client/            RustDesk fork as a patch set (rebase-friendly)
   UPSTREAM           pinned RustDesk tag + commit
   patches/           0001 core hooks, 0002 Flutter UI hooks, 0003 product metadata, 0004 unattended
@@ -72,7 +80,9 @@ client/            RustDesk fork as a patch set (rebase-friendly)
   docker/            Linux builder image
 portal/            remote.pandatechs.com static site (index, source/AGPL page) + scripts/ to stage
                    and verify releases (SHA256SUMS, manifest, links)
-docs/              guides (below)
+ops/               ops watcher (runs on Seth's PC): watch.py, WATCHER-PROMPT.md (fix-loop rules for
+                   Claude Code), classify-change / release-server-fix / deploy-fix
+docs/              guides (below); ops-reports/ (watcher reports); PENDING-CLIENT-RELEASE.md
 .github/workflows/ client-build.yml (build, dry run, MSI smoke test, sign, publish),
                    server-ci.yml (lint, validate, integration tests), secret-scan.yml (gitleaks)
 NOTICE             upstream attribution + every file Panda changed (AGPL §5)
@@ -80,7 +90,8 @@ NOTICE             upstream attribution + every file Panda changed (AGPL §5)
 
 ## Quick start
 
-**Server** (fresh Ubuntu 24.04 VM, DNS A record already pointing at it):
+**Server**: a fresh Ubuntu 24.04 VM with the DNS A record already pointing at it. Log in as your own sudo user
+with an SSH key, then run one command:
 
 ```bash
 git clone <this repo> /opt/panda-remote && cd /opt/panda-remote
@@ -88,8 +99,25 @@ sudo PANDA_DOMAIN=remote.pandatechs.com ACME_EMAIL=it@pandatechs.com \
      ADMIN_ALLOW_CIDRS="203.0.113.10/32" server/install.sh
 ```
 
-The script prints the server public key. Put it in GitHub secret `PANDA_RS_PUB_KEY`.
+What it does:
+- Preflight: OS, RAM, disk, ports, and that DNS points here.
+- Installs Docker, ufw, fail2ban, automatic security updates and chrony.
+- Hardens SSH: confirm from a second session, or it reverts after 10 minutes.
+- Generates every secret into a root-only file.
+- Starts the stack and installs the backup timer and the ops user.
+- Runs a health and connection test, then prints a **PASS/FAIL** summary. It also prints the server public key, for
+  the GitHub secret `PANDA_RS_PUB_KEY`.
+
+Re-running it is safe. `--uninstall` and `--reset` take a backup first.
 Details: [docs/server-deploy.md](docs/server-deploy.md).
+
+**Ops watcher** (optional, recommended):
+1. Authorize a key with `server/scripts/add-ops-key.sh`.
+2. Run `python3 ops/watch.py`, or ask Claude Code to "run the ops watcher per ops/WATCHER-PROMPT.md".
+3. It checks the server, fixes server-side bugs and deploys them with auto-rollback. Client fixes wait in
+   `docs/PENDING-CLIENT-RELEASE.md`.
+
+See [docs/ops-watcher.md](docs/ops-watcher.md).
 
 **Clients.** First run the workflow by hand with **dry_run** on (the default): it builds everything and smoke-tests
 the MSI (install → upgrade → uninstall) and the portal bundle, with no secrets and no publishing. Then push a tag
@@ -109,7 +137,9 @@ client/scripts/docker-build-linux.sh           # -> dist/panda-remote-support-<v
 
 | Guide | |
 |---|---|
-| [docs/server-deploy.md](docs/server-deploy.md) | Install, firewall, ports, TLS, admin allowlist, encrypted backup/restore, update/rollback, healthcheck |
+| [docs/server-deploy.md](docs/server-deploy.md) | One-command install (preflight, hardening, SSH confirm, uninstall/reset), firewall, TLS, admin allowlist, encrypted backup/restore, deploy/update/rollback, healthcheck |
+| [docs/ops-watcher.md](docs/ops-watcher.md) | The pandaops key, the watcher, reports, the fix loop, auto-deploy with rollback, scheduling |
+| [docs/PENDING-CLIENT-RELEASE.md](docs/PENDING-CLIENT-RELEASE.md) | Client fixes waiting for Seth's approval, and how to approve one |
 | [docs/technician-guide.md](docs/technician-guide.md) | Connecting with code + password, sign-in, address book, unattended devices |
 | [docs/unattended.md](docs/unattended.md) | Phase 7: clients/sites, enrollment tokens, silent MSI install and updates (RMM/GPO), policies, revoke, uninstall, RMM API hook |
 | [docs/build-and-release.md](docs/build-and-release.md) | CI, dry run, MSI smoke test, what CI can't prove, versions, release rollback, code signing |

@@ -46,3 +46,9 @@ portal/downloads/*
 __pycache__/
 client/panda.env
 server/data.pre-restore-*/
+# Ops watcher: private key, local config, bundles (never in the repo)
+panda-ops
+!server/ops/panda-ops
+ops.env
+*.bundle
+server/data.reset-*/
