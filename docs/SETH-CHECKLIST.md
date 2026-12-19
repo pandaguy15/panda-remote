@@ -82,8 +82,16 @@ Everything else is built. These steps need your accounts, money, DNS or decision
         ssh-keyscan remote.pandatechs.com                                  # -> DEPLOY_KNOWN_HOSTS
         ```
         Put the contents of `panda-ci` (the private key) into `DEPLOY_SSH_KEY`, then delete the local copy.
-- [ ] **8. Logo**: replace `client/branding/logo.png` (square PNG, at least 1024×1024, transparent background is
-      fine). Also replace `portal/assets/logo.png` and `portal/assets/favicon.png`. Commit. Every icon is regenerated from that one file at build time.
+- [ ] **8. Logo** (two separate logos, see `docs/branding.md`):
+      - **Portal** (download page logo + favicon): any time, live at once. Open
+        https://remote.pandatechs.com/_admin/brand/ from the office, sign in, upload, preview, **Save**.
+        Or on the VM: `sudo server/scripts/panda-admin.sh branding set-logo ~/logo.png` (and `set-favicon`).
+        To make your logo the *default* too (used after "Reset"), also commit it as
+        `portal/assets/logo.png` and `portal/assets/favicon.png`.
+      - **Client program** (exe/MSI/tray/app icon): `client/scripts/set-client-logo.sh ~/logo.png`, look at
+        `client/branding/preview/contact-sheet.png`, commit, and release it like any client change
+        (step 10 dry run, step 11 spare PC, then tag). The portal and the programs can show different
+        logos until that release is out; `/_admin/brand/` tells you when they differ.
 - [ ] **9. Support phone**: if you want a phone number on the portal, uncomment and fill the line marked
       `support phone` in `portal/index.html`.
 - [ ] **10. CI dry run** (before any tag): GitHub → Actions → *Panda Remote client build* → *Run workflow*, with
@@ -160,6 +168,9 @@ Everything else is built. These steps need your accounts, money, DNS or decision
 | Technician locked out | `sudo server/scripts/panda-admin.sh lock list` / `lock clear --user NAME` |
 | Monthly | `restore.sh --verify` the newest backup with the offline key; skim `audit-report.sh --days 30`; delete old `docs/ops-reports/` you don't need |
 | Someone leaves | `panda-admin.sh tech revoke NAME` (takes effect on their next connection attempt) |
+| New technician | `printf '%s' "$TEMP_PW" \| sudo server/scripts/panda-admin.sh tech add NAME --group technicians --nickname "Name"`; they change it at first sign-in |
+| Change the portal logo / favicon | `/_admin/brand/` (upload, preview, Save; "Reset to default" undoes) or `panda-admin.sh branding set-logo FILE`. Live at once, in the backup and audit log |
+| Change the client logo | `client/scripts/set-client-logo.sh FILE` → review the contact sheet → commit → client release (you tag it) |
 
 ## Recommended soon after
 

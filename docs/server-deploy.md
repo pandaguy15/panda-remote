@@ -203,6 +203,7 @@ The admin UI (`/_admin`, `/api/admin/*`) is **closed unless you open it**:
 | `audit.db` + `events-*.jsonl` | session log, enrollment state, tamper-evident hash chain |
 | `.env` | configuration, service-account password |
 | `caddy.tar` | TLS certificates and ACME account |
+| `branding.tar` | portal logo/favicon (live set, last 5 sets, change history), see docs/branding.md |
 | `MANIFEST`, `SHA256SUMS` | when/where/which commit/which public key; per-file checksums |
 
 - Encrypted with [age](https://age-encryption.org) to `BACKUP_AGE_RECIPIENTS`. The script refuses to write an unencrypted backup.
