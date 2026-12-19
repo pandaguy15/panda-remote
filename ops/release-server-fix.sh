@@ -11,11 +11,11 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 MSG="${1:?usage: release-server-fix.sh \"what was fixed\"}"
 [[ "$(git branch --show-current)" == main ]] || { echo "not on main" >&2; exit 1; }
-[[ -z "$(git status --porcelain)" ]] || { echo "work tree not clean" >&2; exit 1; }
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo "uncommitted changes to tracked files (commit docs/ops-log.md and reports first)" >&2; exit 1; }
 last="$(git tag -l 'v*' 'server-v*' | sed 's/^server-//' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
 [[ -n "$last" ]] || { echo "no version tag yet" >&2; exit 1; }
 prev_tag="$(git describe --tags --abbrev=0 --match 'v*' --match 'server-v*')"
-class="$(ops/classify-change.sh "$prev_tag..HEAD" | head -n1)"
+class="$(ops/classify-change.sh "$prev_tag..HEAD" | sed -n 1p)"
 case "$class" in
   server) ;;
   docs) echo "only docs changed since $prev_tag: nothing to release" >&2; exit 1;;

@@ -36,7 +36,7 @@ SSH=(ssh -i "$KEY" -p "${PANDA_OPS_PORT:-22}" -o BatchMode=yes -o StrictHostKeyC
 SSH+=("${PANDA_OPS_USER:-pandaops}@$HOST")
 
 running="$("${SSH[@]}" version | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"])')" || { echo "cannot reach panda-ops on $HOST" >&2; exit 2; }
-class="$(ops/classify-change.sh "$running..$TAG" | head -n1)"
+class="$(ops/classify-change.sh "$running..$TAG" | sed -n 1p)"
 [[ "$class" == server ]] || { echo "REFUSED: $running..$TAG is '$class'; only server-side changes are auto-deployed" >&2; ops/classify-change.sh "$running..$TAG" >&2; exit 2; }
 
 WT="$(mktemp -d "${TMPDIR:-/tmp}/panda-deployfix.XXXXXX")"

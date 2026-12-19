@@ -78,6 +78,9 @@ To look closer, use the read-only commands through SSH, for example:
    - `75`: deferred because a technician session is active. Retry later with
      `--wait 30`. Use `--security` only for a security fix, and say so in the reason.
 
+After each run, commit the new report(s) and `docs/ops-log.md` to `main`
+(`ops: report <date>`, plus the Co-Authored-By line). Leave nothing uncommitted.
+
 Never deploy:
 - with failing tests;
 - anything from a dirty work tree;
