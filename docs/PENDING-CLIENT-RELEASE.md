@@ -50,7 +50,13 @@ Copy this block for each change.
     by a deferred DLL action `PandaStoreEnroll` (HideTarget) added to upstream's CustomActions.dll
   - `client/patches/0005-...`: macOS `Panda Remote.app`
   - `client/overlay/src/panda.rs`: `--panda-unenroll` leaves a trace (no secrets) in
-    `C:\Windows\Temp\PandaRemote-uninstall.log` and retries removing a folder still in use
+    `C:\Windows\Temp\PandaRemote-uninstall.log` and retries removing a folder still in use.
+    **Important fix:** Windows Installer runs the uninstall action as SYSTEM but with the
+    installing user's environment, so the config path resolved into THAT USER's
+    `%APPDATA%\PandaRemote`. The device was not unenrolled, and `--purge` deleted the
+    user's own Panda Remote folder (seen in run 50445090764). Unenroll now re-runs itself
+    with SYSTEM's profile, and refuses to unenroll or purge anything outside
+    `ServiceProfiles\LocalService`. The smoke test checks that a user's folder survives.
   - `client/scripts/retry.sh` + workflow: fetch retries; build-steps.sh path fix
   - smoke test: device ID read from `enc_id`; token-not-in-log check; uninstall diagnostics
 - Affects: Service MSI (install, uninstall); macOS build; build pipeline. Support and

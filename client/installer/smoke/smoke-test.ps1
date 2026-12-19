@@ -149,6 +149,10 @@ Snapshot "2-after-upgrade"
 
 # ------------------------------------------------------------------ 3. uninstall
 Section "uninstall (silent)"
+# A user's own Panda Remote folder (Support/Technician settings) must survive an uninstall
+$userDir = Join-Path $env:APPDATA "PandaRemote"
+New-Item -ItemType Directory -Force $userDir | Out-Null
+Set-Content (Join-Path $userDir "smoke-keep.txt") "must survive the Service uninstall"
 $rc = Msi "/x" $New (Join-Path $Logs "3-uninstall.log")
 Check ($rc -eq 0 -or $rc -eq 3010) "msiexec /x exit code $rc"
 Start-Sleep 5
@@ -164,6 +168,8 @@ if (Test-Path $CfgRoot) {
 $u = Get-Content "$env:SystemRoot\Temp\PandaRemote-uninstall.log" -ErrorAction SilentlyContinue
 Write-Host "        unenroll trace: $($u -join ' | ')"
 Check ($u -match "unenroll start") "uninstall ran 'PandaRemote.exe --panda-unenroll --purge'"
+Check (Test-Path (Join-Path $userDir "smoke-keep.txt")) "the installing user's own %APPDATA%\PandaRemote was not touched"
+Remove-Item -Recurse -Force $userDir -ErrorAction SilentlyContinue
 Check ((Calls "/api/panda/unenroll").Count -eq 1) "server told the device is gone (unenroll)"
 Check (-not (Get-Service $Svc -ErrorAction SilentlyContinue)) "service removed"
 Check (-not (Get-Process -Name PandaRemote -ErrorAction SilentlyContinue)) "no PandaRemote process left"

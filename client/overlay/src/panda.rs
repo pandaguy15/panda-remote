@@ -679,6 +679,37 @@ pub fn handle_cli() -> Option<i32> {
         }
         "--panda-unenroll" if edition() == Edition::Service => {
             let purge = std::env::args().any(|a| a == "--purge");
+            #[cfg(windows)]
+            {
+                // Windows Installer gives deferred actions the INSTALLING USER's environment,
+                // and Windows expands the AppData known folder from %USERPROFILE%, so
+                // Config::path would point into that user's profile instead of the
+                // service's. Re-run once with SYSTEM's profile: hbb_common maps
+                // ...\system32\config\systemprofile to ...\ServiceProfiles\LocalService.
+                let cfg = Config::path("").display().to_string();
+                if !is_service_config_path(&cfg) {
+                    if std::env::var("PANDA_UNENROLL_CHILD").is_ok() {
+                        uninstall_note(&format!("unenroll refused: {} is not the service's config", cfg));
+                        return Some(1);
+                    }
+                    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+                    let prof = format!("{}\\system32\\config\\systemprofile", root);
+                    uninstall_note(&format!("config resolved to {}; re-running with the service profile", cfg));
+                    let code = std::env::current_exe()
+                        .and_then(|exe| {
+                            std::process::Command::new(exe)
+                                .args(std::env::args().skip(1))
+                                .env("USERPROFILE", &prof)
+                                .env("APPDATA", format!("{}\\AppData\\Roaming", prof))
+                                .env("LOCALAPPDATA", format!("{}\\AppData\\Local", prof))
+                                .env("PANDA_UNENROLL_CHILD", "1")
+                                .status()
+                        })
+                        .map(|st| st.code().unwrap_or(1))
+                        .unwrap_or(1);
+                    return Some(code);
+                }
+            }
             let token = Config::get_option(DEVICE_TOKEN_KEY);
             uninstall_note(&format!(
                 "unenroll start: purge={} enrolled={} config={}",
@@ -711,6 +742,14 @@ pub fn handle_cli() -> Option<i32> {
         }
         _ => None,
     }
+}
+
+/// The Windows service keeps its config under ...\ServiceProfiles\LocalService\...
+/// Uninstall must never unenroll or purge anything else (such as a user's own
+/// Panda Remote folder).
+#[cfg(windows)]
+fn is_service_config_path(p: &str) -> bool {
+    p.to_lowercase().contains("\\serviceprofiles\\localservice\\")
 }
 
 /// MSI uninstall runs us without a console: leave a short trace (no secrets) where
@@ -776,7 +815,11 @@ fn purge_local_state() {
     #[cfg(windows)]
     {
         if let Some(d) = Config::path("").parent() {
-            dirs.push(d.to_path_buf());
+            if is_service_config_path(&format!("{}\\", d.display())) {
+                dirs.push(d.to_path_buf());
+            } else {
+                uninstall_note(&format!("purge skipped {}: not the service's config", d.display()));
+            }
         }
     }
     #[cfg(not(windows))]
